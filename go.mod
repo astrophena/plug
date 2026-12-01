@@ -12,8 +12,8 @@ require (
 	github.com/rivo/uniseg v0.4.7
 	go.astrophena.name/base v0.26.0
 	golang.org/x/net v0.62.0
-	golang.org/x/sys v0.49.0
-	golang.org/x/term v0.47.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/term v0.48.0
 )
 
 require (
