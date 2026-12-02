@@ -26,7 +26,7 @@ func printComment(d *comment.Doc) string {
 
 // Parser resolves documentation references to schema types and methods.
 // Unknown references remain literal text.
-// Explicit URL links take precedence.
+// URL links take precedence.
 type Parser struct {
 	names    map[string]bool
 	prefixes map[string]bool
@@ -55,7 +55,7 @@ func NewParser(s *plug.Schema) *Parser {
 func (p *Parser) Parse(text string) *comment.Doc { return p.parse(text, false) }
 
 // Comment replaces schema references with plain names and formats the text.
-// Explicit URL links and preformatted text retain their syntax.
+// URL links and preformatted text keep their syntax.
 func (p *Parser) Comment(text string) string { return printComment(p.parse(text, true)) }
 
 func (p *Parser) parse(text string, plain bool) *comment.Doc {

@@ -17,14 +17,14 @@ import (
 )
 
 type httpExample struct {
-	Binding               plug.HTTPBinding
-	URL                   string
-	Body                  string
-	Curl                  string
-	Fields                []httpField
-	JSON                  string
-	Void                  bool
-	OptionalFieldsOmitted bool
+	Binding      plug.HTTPBinding
+	URL          string
+	Body         string
+	Curl         string
+	Fields       []httpField
+	JSON         string
+	Void         bool
+	OmitOptional bool
 }
 
 type httpField struct {
@@ -42,25 +42,26 @@ type jsonObject []jsonField
 
 func (o jsonObject) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer
-	buf.WriteByte('{')
-	for i, field := range o {
-		if i > 0 {
-			buf.WriteByte(',')
-		}
-		name, err := json.Marshal(field.Name)
-		if err != nil {
-			return nil, err
-		}
-		encoded, err := json.Marshal(field.Value)
-		if err != nil {
-			return nil, err
-		}
-		buf.Write(name)
-		buf.WriteByte(':')
-		buf.Write(encoded)
+	enc := jsontext.NewEncoder(&buf)
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return nil, err
 	}
-	buf.WriteByte('}')
+	for _, field := range o {
+		if err := enc.WriteToken(jsontext.String(field.Name)); err != nil {
+			return nil, err
+		}
+		if err := json.MarshalEncode(enc, field.Value); err != nil {
+			return nil, err
+		}
+	}
+	if err := enc.WriteToken(jsontext.EndObject); err != nil {
+		return nil, err
+	}
 	return buf.Bytes(), nil
+}
+
+func verbHasBody(verb string) bool {
+	return verb != http.MethodGet && verb != http.MethodDelete
 }
 
 func (b *browser) httpExamples(method plug.Method, origin string) []httpExample {
@@ -68,10 +69,10 @@ func (b *browser) httpExamples(method plug.Method, origin string) []httpExample 
 	for _, binding := range method.HTTP {
 		exampleURL, pathFields := b.exampleURL(binding, method.Fields)
 		body := ""
-		if binding.Verb != http.MethodGet && binding.Verb != http.MethodDelete {
+		if verbHasBody(binding.Verb) {
 			fields := make([]plug.Field, 0, len(method.Fields))
 			for _, field := range method.Fields {
-				if !pathFields[field.Name] {
+				if _, isPath := pathFields[field.Name]; !isPath {
 					fields = append(fields, field)
 				}
 			}
@@ -85,8 +86,9 @@ func (b *browser) httpExamples(method plug.Method, origin string) []httpExample 
 			Fields:  b.httpFields(binding, method.Fields, pathFields),
 			JSON:    b.exampleResponseJSON(method.Response),
 			Void:    method.Response.Kind == plug.TypeExprPrimitive && method.Response.Name == "void",
-			OptionalFieldsOmitted: slices.ContainsFunc(method.Fields, func(field plug.Field) bool {
-				return field.Type.Optional && !pathFields[field.Name]
+			OmitOptional: slices.ContainsFunc(method.Fields, func(field plug.Field) bool {
+				_, isPath := pathFields[field.Name]
+				return field.Type.Optional && !isPath
 			}),
 		})
 	}
@@ -99,14 +101,16 @@ func (b *browser) httpFields(binding plug.HTTPBinding, fields []plug.Field, path
 		item := httpField{
 			Field: field,
 		}
+		wildcard, isPath := pathFields[field.Name]
 		switch {
-		case pathFields[field.Name]:
+		case isPath:
 			item.Location = "Path"
-			item.Representation = "URL-encoded scalar"
-			if strings.Contains(binding.Path, "{"+field.Name+"...}") {
+			if wildcard {
 				item.Representation = "URL-encoded path segments"
+			} else {
+				item.Representation = "URL-encoded scalar"
 			}
-		case binding.Verb == http.MethodGet || binding.Verb == http.MethodDelete:
+		case !verbHasBody(binding.Verb):
 			item.Location = "Query"
 			if field.Type.Kind == plug.TypeExprList {
 				item.Representation = "Repeated query parameter"
@@ -134,19 +138,19 @@ func (b *browser) exampleURL(binding plug.HTTPBinding, fields []plug.Field) (str
 		if !strings.Contains(exampleURL, placeholder) {
 			continue
 		}
-		pathFields[field.Name] = true
+		pathFields[field.Name] = wildcard
 		value := url.PathEscape(b.exampleText(field.Type))
 		if wildcard {
 			value = "directory/" + value
 		}
 		exampleURL = strings.ReplaceAll(exampleURL, placeholder, value)
 	}
-	if binding.Verb != http.MethodGet && binding.Verb != http.MethodDelete {
+	if verbHasBody(binding.Verb) {
 		return exampleURL, pathFields
 	}
 	query := make(url.Values)
 	for _, field := range fields {
-		if pathFields[field.Name] || field.Type.Optional {
+		if _, isPath := pathFields[field.Name]; isPath || field.Type.Optional {
 			continue
 		}
 		query.Add(field.Name, b.exampleText(field.Type))

@@ -24,17 +24,16 @@ import (
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/internal/doc"
 	"go.astrophena.name/plug/plugimpl"
+	syntax "go.astrophena.name/plug/syntax/chroma"
 
 	"github.com/a-h/templ"
+	"github.com/alecthomas/chroma/v2"
 )
 
 // New returns a schema browser with HTML pages and an index.md download.
 // Serve it with [go.astrophena.name/base/web.Server] using [StaticFS].
 func New(schema *plug.Schema) (http.Handler, error) {
 	if err := plugimpl.ValidateSchema(schema); err != nil {
-		return nil, err
-	}
-	if err := validateCategories(schema); err != nil {
 		return nil, err
 	}
 
@@ -48,14 +47,16 @@ func New(schema *plug.Schema) (http.Handler, error) {
 	}
 	b.initMethods()
 	b.initTypes()
-	b.initCategories()
+	if err := b.initCategories(); err != nil {
+		return nil, err
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", b.serveIndex)
 	mux.HandleFunc("GET /index.md", b.serveMarkdown)
 	mux.HandleFunc("GET /methods/{method}", b.serveMethod)
 	mux.HandleFunc("GET /types/{type}", b.serveType)
-	mux.HandleFunc("GET /the-other-side-of-the-socket", b.serveProtocol)
+	mux.HandleFunc("GET /protocol", b.serveProtocol)
 	return mux, nil
 }
 
@@ -125,24 +126,45 @@ func (b *browser) initTypes() {
 	}
 }
 
-func (b *browser) initCategories() {
+func (b *browser) initCategories() error {
 	var (
-		categorizedMethods = make(map[string]bool)
-		categorizedTypes   = make(map[string]bool)
+		methodOwner = make(map[string]string)
+		typeOwner   = make(map[string]string)
 	)
 
 	for _, info := range b.schema.Categories {
+		if info.Name == "" || info.Name != strings.TrimSpace(info.Name) {
+			return fmt.Errorf("browser: schema contains an empty or padded category %q", info.Name)
+		}
+		if len(info.Types) == 0 && len(info.Methods) == 0 {
+			return fmt.Errorf("browser: category %q contains no types or methods", info.Name)
+		}
+
 		item := category{
 			Name:          info.Name,
 			Documentation: info.Documentation,
 		}
 		for _, name := range info.Methods {
-			item.Methods = append(item.Methods, b.methodByName[name])
-			categorizedMethods[name] = true
+			m, ok := b.methodByName[name]
+			if !ok {
+				return fmt.Errorf("browser: category %q contains unknown method %q", info.Name, name)
+			}
+			if prev, ok := methodOwner[name]; ok {
+				return fmt.Errorf("browser: method %q appears in categories %q and %q", name, prev, info.Name)
+			}
+			methodOwner[name] = info.Name
+			item.Methods = append(item.Methods, m)
 		}
 		for _, name := range info.Types {
-			item.Types = append(item.Types, b.typeByName[name])
-			categorizedTypes[name] = true
+			typ, ok := b.typeByName[name]
+			if !ok {
+				return fmt.Errorf("browser: category %q contains unknown type %q", info.Name, name)
+			}
+			if prev, ok := typeOwner[name]; ok {
+				return fmt.Errorf("browser: type %q appears in categories %q and %q", name, prev, info.Name)
+			}
+			typeOwner[name] = info.Name
+			item.Types = append(item.Types, typ)
 		}
 
 		slices.SortFunc(item.Methods, func(a, b method) int {
@@ -160,57 +182,18 @@ func (b *browser) initCategories() {
 	}
 
 	if len(b.methodCategories) > 0 {
-		for _, method := range b.methods {
-			if !categorizedMethods[method.Name] {
-				b.otherMethods = append(b.otherMethods, method)
+		for _, m := range b.methods {
+			if _, ok := methodOwner[m.Name]; !ok {
+				b.otherMethods = append(b.otherMethods, m)
 			}
 		}
 	}
 
 	if len(b.typeCategories) > 0 {
 		for _, typ := range b.types {
-			if !categorizedTypes[typ.Name] {
+			if _, ok := typeOwner[typ.Name]; !ok {
 				b.otherTypes = append(b.otherTypes, typ)
 			}
-		}
-	}
-}
-
-func validateCategories(schema *plug.Schema) error {
-	typeNames := make(map[string]bool, len(schema.Types))
-	for _, typ := range schema.Types {
-		typeNames[typ.Name] = true
-	}
-	methodNames := make(map[string]bool, len(schema.Methods))
-	for _, method := range schema.Methods {
-		methodNames[method.Name] = true
-	}
-	categorizedTypes := make(map[string]string)
-	categorizedMethods := make(map[string]string)
-	for _, category := range schema.Categories {
-		if category.Name == "" || category.Name != strings.TrimSpace(category.Name) {
-			return fmt.Errorf("plughttp: schema contains an empty or padded category %q", category.Name)
-		}
-		if len(category.Types) == 0 && len(category.Methods) == 0 {
-			return fmt.Errorf("plughttp: category %q contains no types or methods", category.Name)
-		}
-		for _, typ := range category.Types {
-			if !typeNames[typ] {
-				return fmt.Errorf("plughttp: category %q contains unknown type %q", category.Name, typ)
-			}
-			if previous, ok := categorizedTypes[typ]; ok {
-				return fmt.Errorf("plughttp: type %q appears in categories %q and %q", typ, previous, category.Name)
-			}
-			categorizedTypes[typ] = category.Name
-		}
-		for _, method := range category.Methods {
-			if !methodNames[method] {
-				return fmt.Errorf("plughttp: category %q contains unknown method %q", category.Name, method)
-			}
-			if previous, ok := categorizedMethods[method]; ok {
-				return fmt.Errorf("plughttp: method %q appears in categories %q and %q", method, previous, category.Name)
-			}
-			categorizedMethods[method] = category.Name
 		}
 	}
 	return nil
@@ -278,7 +261,7 @@ func (p page) httpURL() string { return p.homeURL() + "#http" }
 
 func (p page) schemaURL() string { return p.homeURL() + "#schema" }
 
-func (p page) protocolURL() string { return p.homeURL() + "the-other-side-of-the-socket" }
+func (p page) protocolURL() string { return p.homeURL() + "protocol" }
 
 func (p page) markdownURL() string { return p.homeURL() + "index.md" }
 
@@ -291,79 +274,34 @@ func (p page) typeURL(name string) string {
 }
 
 func (p page) tokens(source string) []token {
-	var result []token
-	for offset := 0; offset < len(source); {
-		if strings.HasPrefix(source[offset:], "//") {
-			result = append(result, token{
-				Text:  source[offset:],
-				Class: "comment",
-			})
-			break
-		}
-		if source[offset] == '"' {
-			end := offset + 1
-			for end < len(source) {
-				if source[end] == '\\' && end+1 < len(source) {
-					end += 2
-					continue
-				}
-				end++
-				if source[end-1] == '"' {
-					break
-				}
+	raw, err := chroma.Tokenise(chroma.Coalesce(syntax.Lexer), nil, source)
+	if err != nil {
+		return []token{{Text: source}}
+	}
+	result := make([]token, 0, len(raw))
+	for _, item := range raw {
+		tok := token{Text: item.Value}
+		switch item.Type {
+		case chroma.CommentSingle:
+			tok.Class = "comment"
+		case chroma.StringDouble, chroma.StringEscape:
+			tok.Class = "string"
+		case chroma.NumberInteger:
+			tok.Class = "number"
+		case chroma.Keyword, chroma.NameBuiltin:
+			tok.Class = "keyword"
+		case chroma.KeywordType:
+			tok.Class = "primitive"
+		default:
+			if p.browser.hasMethod(item.Value) {
+				tok.Class = "method"
+				tok.Href = p.methodURL(item.Value)
+			} else if p.browser.hasType(item.Value) {
+				tok.Class = "type"
+				tok.Href = p.typeURL(item.Value)
 			}
-			result = append(result, token{
-				Text:  source[offset:end],
-				Class: "string",
-			})
-			offset = end
-			continue
 		}
-		if isIdentStart(source[offset]) {
-			end := offset + 1
-			for end < len(source) && isIdentContinue(source[end]) {
-				end++
-			}
-			word := source[offset:end]
-			token := token{
-				Text: word,
-			}
-			switch {
-			case p.browser.hasMethod(word):
-				token.Class = "method"
-				token.Href = p.methodURL(word)
-			case p.browser.hasType(word):
-				token.Class = "type"
-				token.Href = p.typeURL(word)
-			case keywords[word]:
-				token.Class = "keyword"
-			case primitives[word]:
-				token.Class = "primitive"
-			}
-			result = append(result, token)
-			offset = end
-			continue
-		}
-		if source[offset] >= '0' && source[offset] <= '9' {
-			end := offset + 1
-			for end < len(source) && source[end] >= '0' && source[end] <= '9' {
-				end++
-			}
-			result = append(result, token{
-				Text:  source[offset:end],
-				Class: "number",
-			})
-			offset = end
-			continue
-		}
-		end := offset + 1
-		for end < len(source) && !strings.HasPrefix(source[end:], "//") && source[end] != '"' && !isIdentStart(source[end]) && !(source[end] >= '0' && source[end] <= '9') {
-			end++
-		}
-		result = append(result, token{
-			Text: source[offset:end],
-		})
-		offset = end
+		result = append(result, tok)
 	}
 	return result
 }
@@ -421,7 +359,7 @@ func (b *browser) serveProtocol(w http.ResponseWriter, r *http.Request) {
 func (b *browser) render(w http.ResponseWriter, r *http.Request, c templ.Component) {
 	var buf bytes.Buffer
 	if err := c.Render(r.Context(), &buf); err != nil {
-		http.Error(w, fmt.Sprintf("plughttp: render schema browser: %v", err), http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf("browser: render schema browser: %v", err), http.StatusInternalServerError)
 		return
 	}
 
@@ -468,7 +406,7 @@ func typeDeclarations(typ plug.Type) []declaration {
 			source.WriteString("\n  ")
 			source.WriteString(field.Name)
 			source.WriteString(": ")
-			source.WriteString(typeSyntax(field.Type))
+			source.WriteString(field.Type.String())
 		}
 		source.WriteString("\n= ")
 		source.WriteString(typ.Name)
@@ -487,28 +425,28 @@ func typeDeclarations(typ plug.Type) []declaration {
 	return result
 }
 
-func methodDeclaration(method plug.Method) string {
+func methodDeclaration(m plug.Method) string {
 	var sb strings.Builder
-	sb.WriteString(method.Name)
-	for _, field := range method.Fields {
+	sb.WriteString(m.Name)
+	for _, field := range m.Fields {
 		sb.WriteString("\n  ")
 		sb.WriteString(field.Name)
 		sb.WriteString(": ")
-		sb.WriteString(typeSyntax(field.Type))
+		sb.WriteString(field.Type.String())
 	}
 	sb.WriteString("\n-> ")
-	sb.WriteString(typeSyntax(method.Response))
-	if method.Error != "" {
+	sb.WriteString(m.Response.String())
+	if m.Error != "" {
 		sb.WriteString("\n  throws ")
-		sb.WriteString(method.Error)
+		sb.WriteString(m.Error)
 	}
-	if method.Public {
+	if m.Public {
 		sb.WriteString("\n  public")
 	} else {
 		sb.WriteString("\n  requires ")
-		sb.WriteString(method.Permission)
+		sb.WriteString(m.Permission)
 	}
-	for _, binding := range method.HTTP {
+	for _, binding := range m.HTTP {
 		sb.WriteString("\n  http ")
 		sb.WriteString(binding.Verb)
 		sb.WriteByte(' ')
@@ -533,23 +471,6 @@ func typeKind(typ plug.Type) string {
 	}
 }
 
-func typeSyntax(expr plug.TypeExpr) string {
-	var sb strings.Builder
-	if expr.Kind == plug.TypeExprList {
-		sb.WriteString("list<")
-		if expr.Element != nil {
-			sb.WriteString(typeSyntax(*expr.Element))
-		}
-		sb.WriteByte('>')
-	} else {
-		sb.WriteString(expr.Name)
-	}
-	if expr.Optional {
-		sb.WriteByte('?')
-	}
-	return sb.String()
-}
-
 func hasDocs(fields []plug.Field) bool {
 	return slices.ContainsFunc(fields, func(field plug.Field) bool {
 		return field.Documentation != ""
@@ -562,48 +483,8 @@ func usesType(fields []plug.Field, name string) bool {
 	})
 }
 
-func isIdentStart(value byte) bool {
-	return value == '_' || value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z'
-}
-
-func isIdentContinue(value byte) bool {
-	return isIdentStart(value) || value >= '0' && value <= '9' || value == '.'
-}
-
 func hexID(value uint32) string { return fmt.Sprintf("0x%08x", value) }
 
-var keywords = map[string]bool{
-	"category":   true,
-	"DELETE":     true,
-	"GET":        true,
-	"PATCH":      true,
-	"POST":       true,
-	"PUT":        true,
-	"http":       true,
-	"httpStatus": true,
-	"package":    true,
-	"permission": true,
-	"public":     true,
-	"requires":   true,
-	"throws":     true,
-	"type":       true,
-	"version":    true,
-}
-
-var primitives = map[string]bool{
-	"bool":   true,
-	"bytes":  true,
-	"f64":    true,
-	"i32":    true,
-	"i64":    true,
-	"list":   true,
-	"string": true,
-	"u32":    true,
-	"u64":    true,
-	"void":   true,
-}
-
-// typeReferences reports whether typ contains a reference to name.
 func typeReferences(typ plug.TypeExpr, name string) bool {
 	if typ.Kind == plug.TypeExprList && typ.Element != nil {
 		return typeReferences(*typ.Element, name)
@@ -647,16 +528,20 @@ func (o overlayFS) Open(name string) (fs.File, error) {
 	}
 }
 
-func (p page) docHTML(text string) string {
-	printer := comment.Printer{
-		HeadingLevel: 4,
+func (b *browser) commentPrinter(headingLevel int, linkURL func(*comment.DocLink) string) comment.Printer {
+	return comment.Printer{
+		HeadingLevel: headingLevel,
 		HeadingID:    func(*comment.Heading) string { return "" },
-		DocLinkURL: func(link *comment.DocLink) string {
-			if p.browser.hasMethod(link.Name) {
-				return p.methodURL(link.Name)
-			}
-			return p.typeURL(link.Name)
-		},
+		DocLinkURL:   linkURL,
 	}
+}
+
+func (p page) docHTML(text string) string {
+	printer := p.browser.commentPrinter(4, func(link *comment.DocLink) string {
+		if p.browser.hasMethod(link.Name) {
+			return p.methodURL(link.Name)
+		}
+		return p.typeURL(link.Name)
+	})
 	return string(printer.HTML(p.browser.docs.Parse(text)))
 }

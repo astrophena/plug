@@ -7,11 +7,77 @@ package browser
 import (
 	"fmt"
 	"go/doc/comment"
+	"html"
 	"net/http"
 	"strings"
 
 	"go.astrophena.name/plug"
 )
+
+type guideSection struct {
+	heading    string
+	paragraphs []string
+}
+
+const (
+	authNote = "A private method requires an authenticated caller with its declared permission. " +
+		"The server may also require authentication for public methods."
+	httpIntro = "HTTP routes call the same handlers as native Plug requests."
+)
+
+var httpSections = []guideSection{
+	{
+		heading: "Requests",
+		paragraphs: []string{
+			"For `GET` and `DELETE`, pass fields in the path and query. Other verbs can also read fields from a JSON body.",
+			"When a field is passed in more than one place, query values override the body and path values override both. Repeat a query parameter for each list element.",
+		},
+	},
+	{
+		heading: "JSON values",
+		paragraphs: []string{
+			"Records use schema field names as JSON keys. A sum also has a `type` field containing its constructor name.",
+			"Encode bytes as a base64 string, using `\"\"` for empty bytes. An empty list is `[]`.",
+			"Omit an optional field when its value is absent. JSON input also accepts `null` for an absent value.",
+		},
+	},
+	{
+		heading: "Responses",
+		paragraphs: []string{
+			"Successful calls return JSON. A `void` result returns `204 No Content` with an empty body.",
+			"Error responses contain `code` and `message`. Declared errors also contain `details` with their schema fields.",
+		},
+	},
+}
+
+var protocolGuide = []string{
+	"Before making calls, the client and server exchange a schema handshake to check compatibility. Each request then travels in a frame with a method ID and a request ID.",
+	"The server includes the request ID in its response so the client can match it to the call. Several calls may be active at once, and responses may arrive out of order.",
+	"An inspection connection returns the schema and closes without making calls.",
+	"When a client cancels a call, the server asks the handler to stop and discards its response.",
+}
+
+// inlineCodeHTML escapes text for HTML and turns backtick spans into <code> elements.
+func inlineCodeHTML(text string) string {
+	var b strings.Builder
+	for {
+		before, rest, ok := strings.Cut(text, "`")
+		if !ok {
+			b.WriteString(html.EscapeString(text))
+			return b.String()
+		}
+		code, after, ok := strings.Cut(rest, "`")
+		if !ok {
+			b.WriteString(html.EscapeString(text))
+			return b.String()
+		}
+		b.WriteString(html.EscapeString(before))
+		b.WriteString("<code>")
+		b.WriteString(html.EscapeString(code))
+		b.WriteString("</code>")
+		text = after
+	}
+}
 
 func (b *browser) serveMarkdown(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
@@ -29,8 +95,7 @@ func (b *browser) markdown(origin string) string {
 		fmt.Fprintf(&sb, "%s\n\n", b.docMarkdown(b.schema.Documentation))
 	}
 	fmt.Fprintf(&sb, "Package: `%s`  \nSchema version: `%d`\n\n", b.schema.Package, b.schema.Major)
-	sb.WriteString("A private method requires an authenticated caller with its declared permission. " +
-		"The server may also require authentication for public methods.\n\n")
+	sb.WriteString(authNote + "\n\n")
 
 	if len(b.schema.Categories) > 0 {
 		sb.WriteString("## Categories\n\n")
@@ -70,45 +135,32 @@ func (b *browser) markdown(origin string) string {
 
 	if b.httpRoutes > 0 {
 		sb.WriteString("## HTTP conventions\n\n")
-		sb.WriteString("HTTP routes call the same handlers as native Plug requests.\n\n" +
-			"### Requests\n\n" +
-			"For GET and DELETE, supply fields in the path and query. " +
-			"Other verbs can also read fields from a JSON body.\n\n" +
-			"When a field is supplied in more than one place, query values override the body " +
-			"and path values override both. Repeat a query parameter for each list element.\n\n" +
-			"### JSON values\n\n" +
-			"Records use schema field names as JSON keys. " +
-			"A sum also has a `type` field containing its constructor name.\n\n" +
-			"Encode bytes as a base64 string, using `\"\"` for empty bytes. " +
-			"An empty list is `[]`.\n\n" +
-			"Omit an optional field when its value is absent. " +
-			"JSON input also accepts `null` for an absent value.\n\n" +
-			"### Responses\n\n" +
-			"Successful calls return JSON. A `void` result returns 204 No Content with an empty body.\n\n" +
-			"Error responses contain `code` and `message`. " +
-			"Declared errors also contain `details` with their schema fields.\n\n" +
-			"See the [HTTP reference](https://github.com/astrophena/plug/tree/master/docs/http.md) " +
+		sb.WriteString(httpIntro + "\n\n")
+		for _, sec := range httpSections {
+			fmt.Fprintf(&sb, "### %s\n\n", sec.heading)
+			for _, p := range sec.paragraphs {
+				sb.WriteString(p + "\n\n")
+			}
+		}
+		sb.WriteString("See the [HTTP reference](https://github.com/astrophena/plug/tree/master/docs/http.md) " +
 			"for route patterns, status codes, and generated clients.\n\n")
 	}
 	sb.WriteString("## Plug protocol\n\n")
-	sb.WriteString("Before making calls, the client and server exchange a schema handshake to check compatibility. " +
-		"Each request then travels in a frame with a method ID and a request ID.\n\n" +
-		"The server includes the request ID in its response so the client can match it to the call. " +
-		"Several calls may be active at once, and responses may arrive out of order.\n\n" +
-		"An inspection connection returns the schema and closes without making calls.\n\n" +
-		"When a client cancels a call, the server asks the handler to stop and discards its response.\n\n" +
-		"See the [wire protocol](https://github.com/astrophena/plug/tree/master/docs/protocol.md).\n\n")
+	for _, p := range protocolGuide {
+		sb.WriteString(p + "\n\n")
+	}
+	sb.WriteString("See the [wire protocol](https://github.com/astrophena/plug/tree/master/docs/protocol.md).\n\n")
 
 	sb.WriteString("## Wire identity\n\n")
 	fmt.Fprintf(&sb, "- Family: `%s`\n- Fingerprint: `%s`\n\n", fingerprint(b.schema.Family), fingerprint(b.schema.Fingerprint))
 	sb.WriteString("The family identifies the package and major version. The fingerprint identifies its declarations.\n\n")
-	sb.WriteString("## Canonical schema\n\n")
+	sb.WriteString("## Schema\n\n")
 	markdownCode(&sb, b.schema.Source)
 	return sb.String()
 }
 
-func (b *browser) markdownMethod(sb *strings.Builder, method method, origin string) {
-	info := method.Method
+func (b *browser) markdownMethod(sb *strings.Builder, m method, origin string) {
+	info := m.Method
 	fmt.Fprintf(sb, "<a id=\"method-%s\"></a>\n\n", info.Name)
 	fmt.Fprintf(sb, "### `%s`\n\n", info.Name)
 	if info.Documentation != "" {
@@ -125,10 +177,10 @@ func (b *browser) markdownMethod(sb *strings.Builder, method method, origin stri
 		sb.WriteString("Parameters:\n\n")
 		b.markdownFields(sb, info.Fields)
 	}
-	fmt.Fprintf(sb, "Result: `%s`.\n\n", typeSyntax(info.Response))
+	fmt.Fprintf(sb, "Result: `%s`.\n\n", info.Response.String())
 	if info.Error != "" {
 		fmt.Fprintf(sb, "Declared error: `%s`.\n\n", info.Error)
-		for _, constructor := range method.Errors {
+		for _, constructor := range m.Errors {
 			status := constructor.HTTPStatus
 			if status == 0 {
 				status = http.StatusBadRequest
@@ -143,7 +195,7 @@ func (b *browser) markdownMethod(sb *strings.Builder, method method, origin stri
 		if len(example.Fields) > 0 {
 			sb.WriteString("Request mapping:\n\n")
 			for _, field := range example.Fields {
-				fmt.Fprintf(sb, "- `%s` (`%s`): %s, %s.\n", field.Name, typeSyntax(field.Type), field.Location, field.Representation)
+				fmt.Fprintf(sb, "- `%s` (`%s`): %s, %s.\n", field.Name, field.Type.String(), field.Location, field.Representation)
 			}
 			sb.WriteByte('\n')
 		} else {
@@ -151,7 +203,7 @@ func (b *browser) markdownMethod(sb *strings.Builder, method method, origin stri
 		}
 		sb.WriteString("Example request:\n\n")
 		markdownCode(sb, example.Curl)
-		if example.OptionalFieldsOmitted {
+		if example.OmitOptional {
 			sb.WriteString("Optional fields are omitted.\n\n")
 		}
 		if example.Void {
@@ -214,7 +266,7 @@ func (b *browser) markdownType(sb *strings.Builder, typ typeDoc) {
 
 func (b *browser) markdownFields(sb *strings.Builder, fields []plug.Field) {
 	for _, field := range fields {
-		fmt.Fprintf(sb, "- `%s`: `%s`", field.Name, typeSyntax(field.Type))
+		fmt.Fprintf(sb, "- `%s`: `%s`", field.Name, field.Type.String())
 		if field.Type.Optional {
 			sb.WriteString(" (optional)")
 		} else {
@@ -235,16 +287,12 @@ func markdownCode(sb *strings.Builder, source string) {
 }
 
 func (b *browser) docMarkdown(text string) string {
-	printer := comment.Printer{
-		HeadingLevel: 5,
-		HeadingID:    func(*comment.Heading) string { return "" },
-		DocLinkURL: func(link *comment.DocLink) string {
-			if b.hasMethod(link.Name) {
-				return "#method-" + link.Name
-			}
-			return "#type-" + link.Name
-		},
-	}
+	printer := b.commentPrinter(5, func(link *comment.DocLink) string {
+		if b.hasMethod(link.Name) {
+			return "#method-" + link.Name
+		}
+		return "#type-" + link.Name
+	})
 	return strings.TrimSuffix(string(printer.Markdown(b.docs.Parse(text))), "\n")
 }
 

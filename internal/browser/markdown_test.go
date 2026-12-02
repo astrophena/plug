@@ -14,14 +14,16 @@ import (
 )
 
 func TestBrowserMarkdown(t *testing.T) {
-	var (
-		b = newBrowser(t, testSchema(t), "/reference")
-		r = httptest.NewRequest(http.MethodGet, "/reference/index.md", nil)
-	)
+	h, err := New(testSchema(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/index.md", nil)
 	r.Host = "api.example.test"
 	r.Header.Set("X-Forwarded-Proto", "https")
 
-	w := b.serve(t, r)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
 	testutil.AssertEqual(t, w.Code, http.StatusOK)
 	testutil.AssertEqual(t, w.Header().Get("Content-Type"), "text/markdown; charset=utf-8")
 	testutil.AssertEqual(t, w.Header().Get("Content-Disposition"), `attachment; filename="greeter-api.md"`)
@@ -30,7 +32,7 @@ func TestBrowserMarkdown(t *testing.T) {
 		"## Methods",
 		"## Types",
 		"## Permissions",
-		"## Canonical schema",
+		"## Schema",
 		"### `greeter.getUser`",
 		"greeter.getUser returns the requested user.",
 		"Method ID: `",
@@ -55,14 +57,19 @@ func TestBrowserMarkdown(t *testing.T) {
 		}
 	}
 
-	w = b.serve(t, httptest.NewRequest(http.MethodHead, "/reference/index.md", nil))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodHead, "/index.md", nil))
 	testutil.AssertEqual(t, w.Code, http.StatusOK)
 	testutil.AssertEqual(t, w.Body.Len(), 0)
 }
 
 func TestMarkdownDocumentation(t *testing.T) {
-	b := newBrowser(t, documentedSchema(t), "/reference")
-	w := b.serve(t, httptest.NewRequest(http.MethodGet, "/reference/index.md", nil))
+	h, err := New(documentedSchema(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/index.md", nil))
 	testutil.AssertEqual(t, w.Code, http.StatusOK)
 	body := w.Body.String()
 	for _, label := range []string{"Package", "Category", "Method", "Type", "Constructor", "Permission", "Field"} {

@@ -74,7 +74,7 @@ templ indexPage(page page) {
 				<div><dt><code>name: T</code></dt><dd>A required field.</dd></div>
 				<div><dt><code>T?</code></dt><dd>An optional value. <code>list&lt;T&gt;</code> is a list.</dd></div>
 				<div><dt><code>-&gt; T</code></dt><dd>The result. <code>void</code> has no value.</dd></div>
-				<div><dt><code>throws E</code></dt><dd>A declared application error.</dd></div>
+				<div><dt><code>throws E</code></dt><dd>A declared error.</dd></div>
 				<div><dt><code>requires p</code></dt><dd>The required permission. <code>public</code> requires none.</dd></div>
 				<div><dt><code>http VERB "/path"</code></dt><dd>An HTTP route for the method.</dd></div>
 			</dl>
@@ -118,7 +118,7 @@ templ indexPage(page page) {
 		if len(page.browser.schema.Permissions) > 0 {
 			<section>
 				<h2>Permissions</h2>
-				<p>A private method requires an authenticated caller with its declared permission. The server may also require authentication for public methods.</p>
+				<p>{ authNote }</p>
 				<ul class="permission-list">
 					for _, permission := range page.browser.schema.Permissions {
 						<li>
@@ -157,10 +157,9 @@ templ protocolPage(page page) {
 	@layout(page) {
 		<h1>Plug protocol</h1>
 		<p>Plug carries calls over an ordered byte stream, such as a Unix socket, TCP connection, or HTTP Upgrade or WebSocket connection.</p>
-		<p>Before making calls, the client and server exchange a schema handshake to check compatibility. Each request then travels in a frame with a method ID and a request ID.</p>
-		<p>The server includes the request ID in its response so the client can match it to the call. Several calls may be active at once, and responses may arrive out of order.</p>
-		<p>An inspection connection returns the schema and closes without making calls.</p>
-		<p>When a client cancels a call, the server asks the handler to stop and discards its response.</p>
+		for _, p := range protocolGuide {
+			<p>@templ.Raw(inlineCodeHTML(p))</p>
+		}
 		<p><a href="https://github.com/astrophena/plug/tree/master/docs/protocol.md">Wire protocol</a> · <a href="https://github.com/astrophena/plug/tree/master/docs/schema.md">Schema reference</a> · <a href="https://github.com/astrophena/plug/tree/master/docs/http.md">HTTP reference</a> · <a href={ page.homeURL() }>API</a></p>
 	}
 }
@@ -258,38 +257,11 @@ templ methodPage(page page, method method) {
 		@code(page, methodDeclaration(method.Method))
 		if len(method.Fields) > 0 {
 			<h2>Parameters</h2>
-			<table>
-				<thead>
-					<tr>
-						<th>Name</th>
-						<th>Type</th>
-						if hasDocs(method.Fields) {
-							<th>Description</th>
-						}
-					</tr>
-				</thead>
-				<tbody>
-					for _, field := range method.Fields {
-						<tr>
-							<td>
-								@fieldName(field)
-							</td>
-							<td>
-								@typeCode(page, typeSyntax(field.Type))
-							</td>
-							if hasDocs(method.Fields) {
-								<td>
-									@docComment(page, field.Documentation)
-								</td>
-							}
-						</tr>
-					}
-				</tbody>
-			</table>
+			@fieldTable(page, "Name", method.Fields)
 		}
 		<h2>Result</h2>
 		<p>
-			@typeCode(page, typeSyntax(method.Response))
+			@typeCode(page, method.Response.String())
 		</p>
 		if method.Error != "" {
 			<h2>Declared errors</h2>
@@ -348,7 +320,7 @@ templ methodPage(page page, method method) {
 					}
 					<h3>Example request</h3>
 					<pre class="request-example"><code>{ example.Curl }</code></pre>
-					if example.OptionalFieldsOmitted {
+					if example.OmitOptional {
 						<p class="muted">Optional fields are omitted.</p>
 					}
 					<h3>Response</h3>
@@ -415,34 +387,7 @@ templ typePage(page page, typ typeDoc) {
 				}
 				@code(page, declaration.Source)
 				if len(declaration.Fields) > 0 {
-					<table>
-						<thead>
-							<tr>
-								<th>Field</th>
-								<th>Type</th>
-								if hasDocs(declaration.Fields) {
-									<th>Description</th>
-								}
-							</tr>
-						</thead>
-						<tbody>
-							for _, field := range declaration.Fields {
-								<tr>
-									<td>
-										@fieldName(field)
-									</td>
-									<td>
-										@typeCode(page, typeSyntax(field.Type))
-									</td>
-									if hasDocs(declaration.Fields) {
-										<td>
-											@docComment(page, field.Documentation)
-										</td>
-									}
-								</tr>
-							}
-						</tbody>
-					</table>
+					@fieldTable(page, "Field", declaration.Fields)
 				}
 			</article>
 		}
@@ -491,18 +436,14 @@ templ typePage(page page, typ typeDoc) {
 templ httpGuide() {
 	<section id="http">
 		<h2>HTTP</h2>
-		<p>HTTP routes call the same handlers as native Plug requests.</p>
-		<p>A private method requires an authenticated caller with its declared permission. The server may also require authentication for public methods.</p>
-		<h3>Requests</h3>
-		<p>For <code>GET</code> and <code>DELETE</code>, supply fields in the path and query. Other verbs can also read fields from a JSON body.</p>
-		<p>When a field is supplied in more than one place, query values override the body and path values override both. Repeat a query parameter for each list element.</p>
-		<h3>JSON values</h3>
-		<p>Records use schema field names as JSON keys. A sum also has a <code>type</code> field containing its constructor name.</p>
-		<p>Encode bytes as a base64 string, using <code>""</code>{ " for empty bytes. An empty list is " }<code>[]</code>.</p>
-		<p>Omit an optional field when its value is absent. JSON input also accepts <code>null</code>{ " for an absent value." }</p>
-		<h3>Responses</h3>
-		<p>Successful calls return JSON. A <code>void</code> result returns <code>204 No Content</code> with an empty body.</p>
-		<p>Error responses contain <code>code</code> and <code>message</code>. Declared errors also contain <code>details</code> with their schema fields.</p>
+		<p>{ httpIntro }</p>
+		<p>{ authNote }</p>
+		for _, sec := range httpSections {
+			<h3>{ sec.heading }</h3>
+			for _, p := range sec.paragraphs {
+				<p>@templ.Raw(inlineCodeHTML(p))</p>
+			}
+		}
 		<p>See the <a href="https://github.com/astrophena/plug/tree/master/docs/http.md">HTTP reference</a>{ " for route patterns, status codes, and generated clients." }</p>
 	</section>
 }
@@ -527,6 +468,37 @@ templ logo() {
 			<circle cx="207" cy="108" r="19"></circle>
 		</g>
 	</svg>
+}
+
+templ fieldTable(p page, header string, fields []plug.Field) {
+	<table>
+		<thead>
+			<tr>
+				<th>{ header }</th>
+				<th>Type</th>
+				if hasDocs(fields) {
+					<th>Description</th>
+				}
+			</tr>
+		</thead>
+		<tbody>
+			for _, field := range fields {
+				<tr>
+					<td>
+						@fieldName(field)
+					</td>
+					<td>
+						@typeCode(p, field.Type.String())
+					</td>
+					if hasDocs(fields) {
+						<td>
+							@docComment(p, field.Documentation)
+						</td>
+					}
+				</tr>
+			}
+		</tbody>
+	</table>
 }
 
 templ fieldName(field plug.Field) {

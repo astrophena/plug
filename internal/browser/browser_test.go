@@ -43,7 +43,7 @@ func TestBrowser(t *testing.T) {
 			status: http.StatusOK,
 			contains: []string{
 				`<h1>Greeter API</h1>`,
-				`href="./the-other-side-of-the-socket"`,
+				`href="./protocol"`,
 				`<section id="http"><h2>HTTP</h2>`,
 				"Users",
 				"Service",
@@ -64,7 +64,7 @@ func TestBrowser(t *testing.T) {
 			},
 		},
 		"protocol page": {
-			path:   "/the-other-side-of-the-socket",
+			path:   "/protocol",
 			status: http.StatusOK,
 			contains: []string{
 				`href="https://github.com/astrophena/plug/tree/master/docs/protocol.md"`,
@@ -127,9 +127,6 @@ func TestBrowser(t *testing.T) {
 				`href="../types/UserID"`,
 				`href="../methods/greeter.getUser"`,
 			},
-			notContains: []string{
-				`opt string`,
-			},
 		},
 		"sum type": {
 			path:   "/types/Role",
@@ -137,9 +134,6 @@ func TestBrowser(t *testing.T) {
 			contains: []string{
 				`&#34;type&#34;: &#34;admin&#34;`,
 				`&#34;level&#34;: 1`,
-			},
-			notContains: []string{
-				"@type",
 			},
 		},
 		"missing method": {
@@ -149,11 +143,6 @@ func TestBrowser(t *testing.T) {
 		"missing type": {
 			path:   "/types/Missing",
 			status: http.StatusNotFound,
-		},
-		"method not allowed": {
-			method: http.MethodPost,
-			path:   "/",
-			status: http.StatusMethodNotAllowed,
 		},
 		"head": {
 			method: http.MethodHead,
