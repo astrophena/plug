@@ -5,6 +5,7 @@
 package schema
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -96,7 +97,7 @@ func Lint(s *Schema) []error {
 		lintDoc(&issues, newtype.position, "newtype", newtype.name, newtype.documentation)
 	}
 	for _, dt := range s.types {
-		lintDoc(&issues, dt.position, "type annotation", dt.name, dt.documentation)
+		lintDoc(&issues, dt.position, "type declaration", dt.name, dt.documentation)
 	}
 	for _, c := range s.constructors {
 		lintDoc(&issues, c.position, "constructor", c.name, c.documentation)
@@ -106,7 +107,13 @@ func Lint(s *Schema) []error {
 	}
 
 	slices.SortFunc(issues, func(a, b error) int {
-		return strings.Compare(a.Error(), b.Error())
+		ea, eb := a.(*Error), b.(*Error)
+		return cmp.Or(
+			cmp.Compare(ea.Position.Filename, eb.Position.Filename),
+			cmp.Compare(ea.Position.Line, eb.Position.Line),
+			cmp.Compare(ea.Position.Column, eb.Position.Column),
+			cmp.Compare(ea.Message, eb.Message),
+		)
 	})
 	return issues
 }

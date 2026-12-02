@@ -7,7 +7,7 @@ package schema
 
 import (
 	"fmt"
-	"go/token"
+	gotoken "go/token"
 )
 
 // Schema is a parsed and validated Plug schema.
@@ -93,7 +93,7 @@ type typeRef struct {
 	optional bool
 }
 
-// String returns the canonical spelling of a type reference.
+// String formats t in schema syntax.
 func (t typeRef) String() string {
 	var s string
 	if t.element != nil {
@@ -120,7 +120,7 @@ func isRaw(ref typeRef) bool {
 }
 
 func validIdentifier(name string) bool {
-	return token.IsIdentifier(name) && name != "_"
+	return gotoken.IsIdentifier(name) && name != "_"
 }
 
 // Position identifies a source location.

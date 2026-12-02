@@ -11,6 +11,15 @@ import (
 	"strings"
 )
 
+// IncompatibleError reports breaking schema changes.
+type IncompatibleError struct {
+	Changes []string
+}
+
+func (e *IncompatibleError) Error() string {
+	return "incompatible schema changes:\n- " + strings.Join(e.Changes, "\n- ")
+}
+
 // CheckCompatibility verifies that newer is an additive replacement for older.
 func CheckCompatibility(older, newer *Schema) error {
 	if older == nil || newer == nil {
@@ -20,7 +29,7 @@ func CheckCompatibility(older, newer *Schema) error {
 	var changes []string
 	if older.packageName != newer.packageName || older.major != newer.major {
 		changes = append(changes, fmt.Sprintf(
-			"package generation changed from %s version %d to %s version %d",
+			"package version changed from %s version %d to %s version %d",
 			older.packageName,
 			older.major,
 			newer.packageName,
@@ -79,8 +88,11 @@ func CheckCompatibility(older, newer *Schema) error {
 			changes = append(changes, "removed method "+old.name)
 			continue
 		}
-		if methodText(old, false) != methodText(cur, false) {
-			changes = append(changes, "changed required signature of method "+old.name)
+		if old.response.String() != cur.response.String() {
+			changes = append(changes, fmt.Sprintf("changed response of method %s from %s to %s", old.name, old.response, cur.response))
+		}
+		if errorTypeName(old.errorType) != errorTypeName(cur.errorType) {
+			changes = append(changes, "changed error type of method "+old.name)
 		}
 		changes = append(changes, incompatibleFields("method "+old.name, old.fields, cur.fields)...)
 		if old.public != cur.public || old.permission != cur.permission {
@@ -109,7 +121,14 @@ func CheckCompatibility(older, newer *Schema) error {
 		return nil
 	}
 	slices.Sort(changes)
-	return fmt.Errorf("incompatible schema changes:\n- %s", strings.Join(changes, "\n- "))
+	return &IncompatibleError{Changes: changes}
+}
+
+func errorTypeName(ref *typeRef) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.String()
 }
 
 func incompatibleFields(owner string, older, newer []field) []string {

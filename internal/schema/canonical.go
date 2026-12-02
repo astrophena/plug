@@ -71,7 +71,6 @@ func writeFields(b *strings.Builder, fields []field, full bool) {
 	}
 }
 
-// fingerprint computes the normalized wire-schema fingerprint.
 func fingerprint(s *Schema) [sha256.Size]byte {
 	decls := []string{fmt.Sprintf("package %s version %d", s.packageName, s.major)}
 	for _, p := range s.permissions {

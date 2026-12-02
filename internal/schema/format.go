@@ -7,6 +7,7 @@ package schema
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,9 +25,17 @@ func (v *view) format() string {
 	}
 
 	var (
+		newtypeByName    = make(map[string]newtype, len(v.newtypes))
+		methodByName     = make(map[string]method, len(v.methods))
 		typeCategories   = make(map[string]bool, len(v.newtypes)+len(v.groupNames))
 		methodCategories = make(map[string]bool, len(v.methods))
 	)
+	for _, value := range v.newtypes {
+		newtypeByName[value.name] = value
+	}
+	for _, m := range v.methods {
+		methodByName[m.name] = m
+	}
 	for _, c := range v.categories {
 		for _, name := range c.types {
 			typeCategories[name] = true
@@ -36,7 +45,7 @@ func (v *view) format() string {
 		}
 	}
 	writeNewtype := func(name string) {
-		value := v.newtypeByName[name]
+		value := newtypeByName[name]
 		buf.WriteByte('\n')
 		writeDoc(&buf, "", value.documentation)
 		fmt.Fprintf(&buf, "type %s = %s\n", value.name, value.base)
@@ -54,18 +63,17 @@ func (v *view) format() string {
 			if c.httpStatus != 0 {
 				tail += fmt.Sprintf(" httpStatus %d", c.httpStatus)
 			}
-			writeDeclaration(&buf, c.name, c.fields, tail)
+			writeDecl(&buf, c.name, c.fields, tail)
 		}
 	}
 	writeMethod := func(m method) {
 		buf.WriteByte('\n')
 		writeDoc(&buf, "", m.documentation)
-		writeMethodDeclaration(&buf, m)
+		writeMethodDecl(&buf, m)
 	}
 	for _, value := range v.newtypes {
-		name := value.name
-		if !typeCategories[name] {
-			writeNewtype(name)
+		if !typeCategories[value.name] {
+			writeNewtype(value.name)
 		}
 	}
 	for _, name := range v.groupNames {
@@ -83,20 +91,20 @@ func (v *view) format() string {
 		writeDoc(&buf, "", c.documentation)
 		fmt.Fprintf(&buf, "category %s\n", strconv.Quote(c.name))
 		for _, name := range c.types {
-			if _, ok := v.newtypeByName[name]; ok {
+			if _, ok := newtypeByName[name]; ok {
 				writeNewtype(name)
 			} else {
 				writeGroup(name)
 			}
 		}
 		for _, name := range c.methods {
-			writeMethod(v.methodByName[name])
+			writeMethod(methodByName[name])
 		}
 	}
 	return buf.String()
 }
 
-func writeMethodDeclaration(buf *bytes.Buffer, m method) {
+func writeMethodDecl(buf *bytes.Buffer, m method) {
 	var clauses []string
 	if m.errorType != nil {
 		clauses = append(clauses, "throws "+m.errorType.String())
@@ -113,7 +121,7 @@ func writeMethodDeclaration(buf *bytes.Buffer, m method) {
 	if len(clauses) == 1 {
 		tail += " " + clauses[0]
 	}
-	writeDeclaration(buf, m.name, m.fields, tail)
+	writeDecl(buf, m.name, m.fields, tail)
 	if len(clauses) > 1 {
 		for _, clause := range clauses {
 			fmt.Fprintf(buf, "  %s\n", clause)
@@ -132,15 +140,8 @@ func sortedHTTP(bindings []httpBinding) []httpBinding {
 	return result
 }
 
-func writeDeclaration(buf *bytes.Buffer, name string, fields []field, tail string) {
-	hasFieldDocs := false
-	for _, f := range fields {
-		if f.documentation != "" {
-			hasFieldDocs = true
-			break
-		}
-	}
-	if !hasFieldDocs {
+func writeDecl(buf *bytes.Buffer, name string, fields []field, tail string) {
+	if !slices.ContainsFunc(fields, func(f field) bool { return f.documentation != "" }) {
 		fmt.Fprintf(buf, "%s", name)
 		for _, f := range fields {
 			fmt.Fprintf(buf, " %s: %s", f.name, f.typ.String())
@@ -179,12 +180,10 @@ type view struct {
 	schema        *Schema
 	permissions   []permission
 	newtypes      []newtype
-	newtypeByName map[string]newtype
 	declaredTypes map[string]declaredType
 	groups        map[string][]constructor
 	groupNames    []string
 	methods       []method
-	methodByName  map[string]method
 	categories    []category
 }
 
@@ -193,31 +192,22 @@ func newView(s *Schema) view {
 		schema:        s,
 		permissions:   slices.Clone(s.permissions),
 		newtypes:      slices.Clone(s.newtypes),
-		newtypeByName: make(map[string]newtype, len(s.newtypes)),
 		declaredTypes: make(map[string]declaredType, len(s.types)),
 		groups:        groupConstructors(s),
 		methods:       slices.Clone(s.methods),
-		methodByName:  make(map[string]method, len(s.methods)),
 		categories:    slices.Clone(s.categories),
 	}
 	slices.SortFunc(v.permissions, func(a, b permission) int { return strings.Compare(a.name, b.name) })
 	slices.SortFunc(v.newtypes, func(a, b newtype) int { return strings.Compare(a.name, b.name) })
 	slices.SortFunc(v.methods, func(a, b method) int { return strings.Compare(a.name, b.name) })
-	v.groupNames = sortedGroupNames(v.groups)
+	v.groupNames = slices.Sorted(maps.Keys(v.groups))
 
-	for _, value := range v.newtypes {
-		v.newtypeByName[value.name] = value
-	}
 	for _, dt := range s.types {
 		v.declaredTypes[dt.name] = dt
 	}
-
 	for i := range v.methods {
-		m := &v.methods[i]
-		m.http = sortedHTTP(m.http)
-		v.methodByName[m.name] = *m
+		v.methods[i].http = sortedHTTP(v.methods[i].http)
 	}
-
 	for i := range v.categories {
 		c := &v.categories[i]
 		c.types = slices.Clone(c.types)
@@ -238,13 +228,4 @@ func groupConstructors(s *Schema) map[string][]constructor {
 		slices.SortFunc(groups[name], func(a, b constructor) int { return strings.Compare(a.name, b.name) })
 	}
 	return groups
-}
-
-func sortedGroupNames(groups map[string][]constructor) []string {
-	names := make([]string, 0, len(groups))
-	for name := range groups {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
 }

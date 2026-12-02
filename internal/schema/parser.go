@@ -36,8 +36,9 @@ func Parse(filename string, src []byte) (*Schema, error) {
 }
 
 type parser struct {
-	lexer lexer
-	peek  *tokenValue
+	lexer   lexer
+	peek    token
+	hasPeek bool
 }
 
 func (p *parser) parse() (*Schema, error) {
@@ -45,7 +46,7 @@ func (p *parser) parse() (*Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	kw, err := p.expect(tokenIdentifier, "package")
+	kw, err := p.expect(tokIdent, "package")
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +54,7 @@ func (p *parser) parse() (*Schema, error) {
 		return nil, p.unexpected(kw, "package declaration")
 	}
 
-	pkg, err := p.expect(tokenIdentifier, "package name")
+	pkg, err := p.expect(tokIdent, "package name")
 	if err != nil {
 		return nil, err
 	}
@@ -62,9 +63,9 @@ func (p *parser) parse() (*Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	if next.kind == tokenIdentifier && next.text == "version" {
+	if next.kind == tokIdent && next.text == "version" {
 		p.take()
-		value, err := p.expect(tokenNumber, "schema major version")
+		value, err := p.expect(tokNumber, "schema major version")
 		if err != nil {
 			return nil, err
 		}
@@ -95,29 +96,28 @@ func (p *parser) parse() (*Schema, error) {
 		if err != nil {
 			return nil, err
 		}
-		if next.kind == tokenEOF {
+		if next.kind == tokEOF {
 			if doc != "" {
 				return nil, diagnostic(next.position, "documentation is not followed by a declaration")
 			}
 			return s, nil
 		}
 
-		name, err := p.expect(tokenIdentifier, "declaration")
+		name, err := p.expect(tokIdent, "declaration")
 		if err != nil {
 			return nil, err
 		}
 		if name.text == "type" {
-			value, err := p.parseType(doc)
+			nt, dt, isNewtype, err := p.parseType(doc)
 			if err != nil {
 				return nil, err
 			}
-			switch v := value.(type) {
-			case newtype:
-				s.newtypes = append(s.newtypes, v)
-				appendCategoryType(s, cat, v.name)
-			case declaredType:
-				s.types = append(s.types, v)
-				appendCategoryType(s, cat, v.name)
+			if isNewtype {
+				s.newtypes = append(s.newtypes, nt)
+				appendCategoryType(s, cat, nt.name)
+			} else {
+				s.types = append(s.types, dt)
+				appendCategoryType(s, cat, dt.name)
 			}
 			continue
 		}
@@ -134,7 +134,7 @@ func (p *parser) parse() (*Schema, error) {
 			if err != nil {
 				return nil, err
 			}
-			if next.kind == tokenString {
+			if next.kind == tokString {
 				value, err := p.parseCategory(doc)
 				if err != nil {
 					return nil, err
@@ -149,15 +149,14 @@ func (p *parser) parse() (*Schema, error) {
 		if err != nil {
 			return nil, err
 		}
-		switch delimiter.kind {
-		case tokenEqual:
+		if delimiter.kind == tokEqual {
 			value, err := p.parseConstructor(name, doc, fields)
 			if err != nil {
 				return nil, err
 			}
 			s.constructors = append(s.constructors, value)
 			appendCategoryType(s, cat, value.result)
-		case tokenArrow:
+		} else {
 			value, err := p.parseMethod(name, doc, fields)
 			if err != nil {
 				return nil, err
@@ -167,14 +166,12 @@ func (p *parser) parse() (*Schema, error) {
 				c := &s.categories[cat]
 				c.methods = append(c.methods, name.text)
 			}
-		default:
-			return nil, p.unexpected(delimiter, "'=' or '->'")
 		}
 	}
 }
 
-func (p *parser) parseConstructor(name tokenValue, doc string, fields []field) (constructor, error) {
-	result, err := p.expect(tokenIdentifier, "constructor result type")
+func (p *parser) parseConstructor(name token, doc string, fields []field) (constructor, error) {
+	result, err := p.expect(tokIdent, "constructor result type")
 	if err != nil {
 		return constructor{}, err
 	}
@@ -183,9 +180,9 @@ func (p *parser) parseConstructor(name tokenValue, doc string, fields []field) (
 	if err != nil {
 		return constructor{}, err
 	}
-	if next.kind == tokenIdentifier && next.text == "httpStatus" {
+	if next.kind == tokIdent && next.text == "httpStatus" {
 		p.take()
-		value, err := p.expect(tokenNumber, "HTTP status")
+		value, err := p.expect(tokNumber, "HTTP status")
 		if err != nil {
 			return constructor{}, err
 		}
@@ -207,7 +204,7 @@ func (p *parser) parseConstructor(name tokenValue, doc string, fields []field) (
 	}, nil
 }
 
-func (p *parser) parseMethod(name tokenValue, doc string, fields []field) (method, error) {
+func (p *parser) parseMethod(name token, doc string, fields []field) (method, error) {
 	resp, err := p.parseTypeRef()
 	if err != nil {
 		return method{}, err
@@ -225,7 +222,7 @@ func (p *parser) parseMethod(name tokenValue, doc string, fields []field) (metho
 	if err != nil {
 		return method{}, err
 	}
-	if next.kind == tokenIdentifier && next.text == "throws" {
+	if next.kind == tokIdent && next.text == "throws" {
 		p.take()
 		value, err := p.parseTypeRef()
 		if err != nil {
@@ -241,7 +238,7 @@ annotations:
 		if err != nil {
 			return method{}, err
 		}
-		if next.kind != tokenIdentifier {
+		if next.kind != tokIdent {
 			break
 		}
 		switch next.text {
@@ -253,7 +250,7 @@ annotations:
 			accessSet = true
 			m.public = next.text == "public"
 			if !m.public {
-				value, err := p.expect(tokenIdentifier, "permission name")
+				value, err := p.expect(tokIdent, "permission name")
 				if err != nil {
 					return method{}, err
 				}
@@ -261,11 +258,11 @@ annotations:
 			}
 		case "http":
 			p.take()
-			verb, err := p.expect(tokenIdentifier, "HTTP verb")
+			verb, err := p.expect(tokIdent, "HTTP verb")
 			if err != nil {
 				return method{}, err
 			}
-			path, err := p.expect(tokenString, "quoted HTTP path")
+			path, err := p.expect(tokString, "quoted HTTP path")
 			if err != nil {
 				return method{}, err
 			}
@@ -285,7 +282,7 @@ annotations:
 }
 
 func (p *parser) parseCategory(docs string) (category, error) {
-	name, err := p.expect(tokenString, "quoted category name")
+	name, err := p.expect(tokString, "quoted category name")
 	if err != nil {
 		return category{}, err
 	}
@@ -310,7 +307,7 @@ func appendCategoryType(s *Schema, index int, name string) {
 }
 
 func (p *parser) parsePermission(docs string) (permission, error) {
-	name, err := p.expect(tokenIdentifier, "permission name")
+	name, err := p.expect(tokIdent, "permission name")
 	if err != nil {
 		return permission{}, err
 	}
@@ -324,70 +321,70 @@ func (p *parser) parsePermission(docs string) (permission, error) {
 	}, nil
 }
 
-func (p *parser) parseType(docs string) (any, error) {
-	name, err := p.expect(tokenIdentifier, "type name")
+func (p *parser) parseType(docs string) (newtype, declaredType, bool, error) {
+	name, err := p.expect(tokIdent, "type name")
 	if err != nil {
-		return nil, err
+		return newtype{}, declaredType{}, false, err
 	}
 	next, err := p.look()
 	if err != nil {
-		return nil, err
+		return newtype{}, declaredType{}, false, err
 	}
-	if next.kind == tokenEqual {
+	if next.kind == tokEqual {
 		p.take()
-		base, err := p.expect(tokenIdentifier, "newtype scalar")
+		base, err := p.expect(tokIdent, "newtype scalar")
 		if err != nil {
-			return nil, err
+			return newtype{}, declaredType{}, false, err
 		}
 		if err := p.optionalSemicolon(); err != nil {
-			return nil, err
+			return newtype{}, declaredType{}, false, err
 		}
 		return newtype{
 			name:          name.text,
 			documentation: docs,
 			base:          base.text,
 			position:      name.position,
-		}, nil
+		}, declaredType{}, true, nil
 	}
 
 	if err := p.optionalSemicolon(); err != nil {
-		return nil, err
+		return newtype{}, declaredType{}, false, err
 	}
-	return declaredType{
+	return newtype{}, declaredType{
 		name:          name.text,
 		documentation: docs,
 		position:      name.position,
-	}, nil
+	}, false, nil
 }
 
-func (p *parser) parseFields() ([]field, tokenValue, error) {
+func (p *parser) parseFields() ([]field, token, error) {
 	var fields []field
 	for {
 		docs, err := p.docs()
 		if err != nil {
-			return nil, tokenValue{}, err
+			return nil, token{}, err
 		}
 		next, err := p.look()
 		if err != nil {
-			return nil, tokenValue{}, err
+			return nil, token{}, err
 		}
-		if next.kind == tokenEqual || next.kind == tokenArrow {
+		if next.kind == tokEqual || next.kind == tokArrow {
 			if docs != "" {
-				return nil, tokenValue{}, diagnostic(next.position, "documentation is not followed by a field")
+				return nil, token{}, diagnostic(next.position, "documentation is not followed by a field")
 			}
 			p.take()
 			return fields, next, nil
 		}
-		name, err := p.expect(tokenIdentifier, "field name, '=' or '->'")
+		name, err := p.expect(tokIdent, "field name, '=' or '->'")
 		if err != nil {
-			return nil, tokenValue{}, err
+			return nil, token{}, err
 		}
-		if _, err := p.expect(tokenColon, "':'"); err != nil {
-			return nil, tokenValue{}, err
+		if _, err := p.expect(tokColon, "':'"); err != nil {
+			return nil, token{}, err
 		}
 		typ, err := p.parseTypeRef()
 		if err != nil {
-			return nil, tokenValue{}, err
+			return nil, token{}, err
 		}
 		fields = append(fields, field{
 			name:          name.text,
@@ -399,7 +396,7 @@ func (p *parser) parseFields() ([]field, tokenValue, error) {
 }
 
 func (p *parser) parseTypeRef() (typeRef, error) {
-	name, err := p.expect(tokenIdentifier, "type")
+	name, err := p.expect(tokIdent, "type")
 	if err != nil {
 		return typeRef{}, err
 	}
@@ -407,14 +404,14 @@ func (p *parser) parseTypeRef() (typeRef, error) {
 		name: name.text,
 	}
 	if name.text == "list" {
-		if _, err := p.expect(tokenLess, "'<'"); err != nil {
+		if _, err := p.expect(tokLess, "'<'"); err != nil {
 			return typeRef{}, err
 		}
 		elem, err := p.parseTypeRef()
 		if err != nil {
 			return typeRef{}, err
 		}
-		if _, err := p.expect(tokenGreater, "'>'"); err != nil {
+		if _, err := p.expect(tokGreater, "'>'"); err != nil {
 			return typeRef{}, err
 		}
 		ref.name = ""
@@ -424,7 +421,7 @@ func (p *parser) parseTypeRef() (typeRef, error) {
 	if err != nil {
 		return typeRef{}, err
 	}
-	if next.kind == tokenQuestion {
+	if next.kind == tokQuest {
 		p.take()
 		ref.optional = true
 	}
@@ -438,7 +435,7 @@ func (p *parser) docs() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if next.kind != tokenDoc {
+		if next.kind != tokDoc {
 			return doc.Normalize(strings.Join(lines, "\n")), nil
 		}
 		p.take()
@@ -451,229 +448,49 @@ func (p *parser) optionalSemicolon() error {
 	if err != nil {
 		return err
 	}
-	if next.kind != tokenSemicolon {
-		return nil
+	if next.kind == tokSemi {
+		p.take()
 	}
-	_, err = p.take()
-	return err
+	return nil
 }
 
-func (p *parser) expect(kind tokenKind, description string) (tokenValue, error) {
+func (p *parser) expect(kind tokKind, description string) (token, error) {
 	value, err := p.take()
 	if err != nil {
-		return tokenValue{}, err
+		return token{}, err
 	}
 	if value.kind != kind {
-		return tokenValue{}, p.unexpected(value, description)
+		return token{}, p.unexpected(value, description)
 	}
 	return value, nil
 }
 
-func (p *parser) unexpected(value tokenValue, expected string) error {
+func (p *parser) unexpected(value token, expected string) error {
 	description := value.text
-	if value.kind == tokenEOF {
+	if value.kind == tokEOF {
 		description = "end of file"
 	}
 	return diagnostic(value.position, "unexpected %q; expected %s", description, expected)
 }
 
-func (p *parser) look() (tokenValue, error) {
-	if p.peek != nil {
-		return *p.peek, nil
+func (p *parser) look() (token, error) {
+	if p.hasPeek {
+		return p.peek, nil
 	}
 	value, err := p.lexer.next()
 	if err != nil {
-		return tokenValue{}, err
+		return token{}, err
 	}
-	p.peek = &value
+	p.peek = value
+	p.hasPeek = true
 	return value, nil
 }
 
-func (p *parser) take() (tokenValue, error) {
+func (p *parser) take() (token, error) {
 	value, err := p.look()
 	if err != nil {
-		return tokenValue{}, err
+		return token{}, err
 	}
-	p.peek = nil
+	p.hasPeek = false
 	return value, nil
 }
-
-type tokenKind uint8
-
-const (
-	tokenEOF tokenKind = iota
-	tokenIdentifier
-	tokenNumber
-	tokenString
-	tokenDoc
-	tokenColon
-	tokenSemicolon
-	tokenEqual
-	tokenQuestion
-	tokenLess
-	tokenGreater
-	tokenArrow
-)
-
-type tokenValue struct {
-	kind     tokenKind
-	text     string
-	position Position
-}
-
-type lexer struct {
-	filename string
-	source   string
-	offset   int
-	line     int
-	column   int
-}
-
-func (l *lexer) next() (tokenValue, error) {
-	for l.offset < len(l.source) && isSpace(l.source[l.offset]) {
-		l.advance(l.source[l.offset])
-	}
-
-	pos := l.position()
-	if l.offset == len(l.source) {
-		return tokenValue{
-			kind:     tokenEOF,
-			position: pos,
-		}, nil
-	}
-
-	if strings.HasPrefix(l.source[l.offset:], "//") {
-		l.advance('/')
-		l.advance('/')
-		start := l.offset
-		for l.offset < len(l.source) && l.source[l.offset] != '\n' {
-			l.advance(l.source[l.offset])
-		}
-		return tokenValue{
-			kind:     tokenDoc,
-			text:     strings.TrimPrefix(strings.TrimRight(l.source[start:l.offset], " \t\r"), " "),
-			position: pos,
-		}, nil
-	}
-
-	if strings.HasPrefix(l.source[l.offset:], "->") {
-		l.advance('-')
-		l.advance('>')
-		return tokenValue{
-			kind:     tokenArrow,
-			text:     "->",
-			position: pos,
-		}, nil
-	}
-
-	if isIdentifierStart(l.source[l.offset]) {
-		start := l.offset
-		for l.offset < len(l.source) && isIdentifierContinue(l.source[l.offset]) {
-			l.advance(l.source[l.offset])
-		}
-		return tokenValue{
-			kind:     tokenIdentifier,
-			text:     l.source[start:l.offset],
-			position: pos,
-		}, nil
-	}
-
-	if isDigit(l.source[l.offset]) {
-		start := l.offset
-		for l.offset < len(l.source) && isDigit(l.source[l.offset]) {
-			l.advance(l.source[l.offset])
-		}
-		return tokenValue{
-			kind:     tokenNumber,
-			text:     l.source[start:l.offset],
-			position: pos,
-		}, nil
-	}
-
-	if l.source[l.offset] == '"' {
-		start := l.offset
-		l.advance('"')
-		for l.offset < len(l.source) && l.source[l.offset] != '"' {
-			if l.source[l.offset] == '\n' {
-				return tokenValue{}, diagnostic(pos, "unterminated string")
-			}
-			if l.source[l.offset] == '\\' {
-				l.advance('\\')
-				if l.offset == len(l.source) {
-					break
-				}
-			}
-			l.advance(l.source[l.offset])
-		}
-		if l.offset == len(l.source) {
-			return tokenValue{}, diagnostic(pos, "unterminated string")
-		}
-		l.advance('"')
-		v, err := strconv.Unquote(l.source[start:l.offset])
-		if err != nil {
-			return tokenValue{}, diagnostic(pos, "invalid string: %v", err)
-		}
-		return tokenValue{
-			kind:     tokenString,
-			text:     v,
-			position: pos,
-		}, nil
-	}
-
-	v := l.source[l.offset]
-	l.advance(v)
-	var kind tokenKind
-	switch v {
-	case ':':
-		kind = tokenColon
-	case ';':
-		kind = tokenSemicolon
-	case '=':
-		kind = tokenEqual
-	case '?':
-		kind = tokenQuestion
-	case '<':
-		kind = tokenLess
-	case '>':
-		kind = tokenGreater
-	default:
-		return tokenValue{}, diagnostic(pos, "unexpected character %q", v)
-	}
-	return tokenValue{
-		kind:     kind,
-		text:     string(v),
-		position: pos,
-	}, nil
-}
-
-func (l *lexer) position() Position {
-	return Position{
-		Filename: l.filename,
-		Line:     l.line,
-		Column:   l.column,
-	}
-}
-
-func (l *lexer) advance(b byte) {
-	l.offset++
-	if b == '\n' {
-		l.line++
-		l.column = 1
-		return
-	}
-	l.column++
-}
-
-func isSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
-}
-
-func isIdentifierStart(b byte) bool {
-	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
-}
-
-func isIdentifierContinue(b byte) bool {
-	return isIdentifierStart(b) || b >= '0' && b <= '9' || b == '.'
-}
-
-func isDigit(b byte) bool { return b >= '0' && b <= '9' }

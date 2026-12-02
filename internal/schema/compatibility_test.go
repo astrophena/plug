@@ -47,12 +47,12 @@ x.put item: Item -> Item requires item.write
 		"raw response": {
 			`package x; x.open -> string`,
 			`package x; x.open -> raw`,
-			"changed required signature",
+			"changed response of method x.open from string to raw",
 		},
 		"major version": {
 			`package x version 1`,
 			`package x version 2`,
-			"package generation changed",
+			"package version changed",
 		},
 		"record to sum": {
 			`package x; present id: i64 = Item`,
