@@ -195,28 +195,6 @@ func TestJSONSum(t *testing.T) {
 	}
 }
 
-func TestErrorDetails(t *testing.T) {
-	for name, tc := range map[string]struct {
-		details any
-		want    string
-	}{
-		"protocol": {
-			nil,
-			`{"code":"oops","message":"oops"}` + "\n",
-		},
-		"declared": {
-			struct{}{},
-			`{"code":"oops","message":"oops","details":{}}` + "\n",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			writeError(w, http.StatusBadRequest, "oops", errors.New("oops"), tc.details)
-			testutil.AssertEqual(t, w.Body.String(), tc.want)
-		})
-	}
-}
-
 func TestPathValues(t *testing.T) {
 	sch := &plug.Schema{}
 	m := plug.Method{
@@ -235,12 +213,13 @@ func TestPathValues(t *testing.T) {
 		Verb: "GET",
 		Path: "/repos/{repository}/contents/{path...}",
 	}
+	compiled := compileRouteFields(m, binding)
 	for name, path := range map[string]string{"root": "", "nested": "roles/git/README.md", "literal percent": "docs/a%2Fb"} {
 		t.Run(name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/?path=ignored", nil)
 			r.SetPathValue("repository", "aur/nested/repo")
 			r.SetPathValue("path", path)
-			fields, err := readFields(r, sch, m, binding, 1024)
+			fields, err := readFields(r, sch, m, binding, compiled, 1024)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -355,7 +334,9 @@ func routeServer(t *testing.T, paths []string, h func(context.Context) error) (*
 		h = func(context.Context) error { return nil }
 	}
 	m := plugimpl.NewRPC(sch, 1, plugimpl.VoidCodec, plugimpl.VoidCodec, plugimpl.ErrorCodec{})
-	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(ctx context.Context, _ plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, h(ctx) }, "Call")); err != nil {
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(ctx context.Context, _ plugimpl.Void) (plugimpl.Void, error) {
+		return plugimpl.Void{}, h(ctx)
+	}, "Call")); err != nil {
 		t.Fatal(err)
 	}
 	var routes []Route

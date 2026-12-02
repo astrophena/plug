@@ -24,7 +24,7 @@ import (
 	"go.astrophena.name/plug/plugimpl"
 )
 
-// Options configures the handler returned by New.
+// Options configures the handler returned by [New].
 type Options struct {
 	// Authenticate identifies the caller.
 	// Nil uses the request's context.
@@ -33,10 +33,6 @@ type Options struct {
 	// MaxBodyBytes limits JSON request bodies.
 	// Zero uses the server's MaxFrameSize; negative values are invalid.
 	MaxBodyBytes int64
-}
-
-type statusResponse interface {
-	HTTPStatus() int
 }
 
 // Binding maps a Plug method to an HTTP method and path.
@@ -50,16 +46,31 @@ type Route struct {
 	handler func(http.ResponseWriter, *http.Request, int64)
 }
 
+type routeFields struct {
+	known map[string]bool
+	path  []bool
+}
+
+func compileRouteFields(method plug.Method, binding Binding) routeFields {
+	known := make(map[string]bool, len(method.Fields))
+	path := make([]bool, len(method.Fields))
+	for i, field := range method.Fields {
+		known[field.Name] = true
+		path[i] = strings.Contains(binding.Path, "{"+field.Name+"}") || strings.Contains(binding.Path, "{"+field.Name+"...}")
+	}
+	return routeFields{known: known, path: path}
+}
+
 // NewRoute returns a route for method and binding.
 // decode fills a request from validated fields.
 // It is required when the method has fields.
 func NewRoute[Request, Response any](
 	server *plug.Server,
-	method plugimpl.RPC[Request, Response],
+	rpc plugimpl.RPC[Request, Response],
 	binding Binding,
 	decode func(map[string]jsontext.Value, *Request) error,
 ) Route {
-	info := method.Method()
+	info := rpc.Method()
 	if len(info.Fields) > 0 && decode == nil {
 		return Route{
 			server:  server,
@@ -68,13 +79,13 @@ func NewRoute[Request, Response any](
 		}
 	}
 
-	var pool bufferPool
+	compiled := compileRouteFields(info, binding)
 	return Route{
 		server:  server,
 		binding: binding,
 		method:  info,
 		handler: func(w http.ResponseWriter, r *http.Request, maxBody int64) {
-			fields, err := readFields(r, method.Schema(), info, binding, maxBody)
+			fields, err := readFields(r, rpc.Schema(), info, binding, compiled, maxBody)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "bad_request", err, nil)
 				return
@@ -88,9 +99,9 @@ func NewRoute[Request, Response any](
 				}
 			}
 
-			response, err := server.Invoke(r.Context(), method, value)
+			response, err := server.Invoke(r.Context(), rpc, value)
 			if err != nil {
-				writeMethodError(w, method, err)
+				writeMethodError(w, rpc, err)
 				return
 			}
 			if _, ok := any(response).(plugimpl.Void); ok {
@@ -98,12 +109,12 @@ func NewRoute[Request, Response any](
 				return
 			}
 
-			buf, err := pool.encode(response)
+			buf, err := encodeJSON(response)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "internal", errors.New("encode response failed"), nil)
 				return
 			}
-			defer pool.put(buf)
+			defer putJSONBuffer(buf)
 			status, err := responseStatus(response)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "internal", err, nil)
@@ -121,11 +132,11 @@ func NewRoute[Request, Response any](
 
 func responseStatus(response any) (int, error) {
 	status := http.StatusOK
-	if value, ok := response.(statusResponse); ok {
+	if value, ok := response.(interface{ HTTPStatus() int }); ok {
 		status = value.HTTPStatus()
 	}
 	if status < 200 || status > 599 {
-		return 0, fmt.Errorf("invalid projected response status %d", status)
+		return 0, fmt.Errorf("invalid HTTP response status %d", status)
 	}
 	return status, nil
 }
@@ -202,7 +213,7 @@ func handleRoute(mux *http.ServeMux, pattern string, handler http.HandlerFunc) (
 	return nil
 }
 
-func readFields(r *http.Request, schema *plug.Schema, method plug.Method, binding Binding, maxBody int64) (map[string]jsontext.Value, error) {
+func readFields(r *http.Request, schema *plug.Schema, method plug.Method, binding Binding, compiled routeFields, maxBody int64) (map[string]jsontext.Value, error) {
 	if len(method.Fields) == 0 && r.URL.RawQuery == "" && (binding.Verb == http.MethodGet || binding.Verb == http.MethodDelete) {
 		return nil, nil
 	}
@@ -210,14 +221,11 @@ func readFields(r *http.Request, schema *plug.Schema, method plug.Method, bindin
 	values := make(map[string]jsontext.Value, len(method.Fields))
 
 	if binding.Verb != http.MethodGet && binding.Verb != http.MethodDelete && r.Body != nil {
-		var reader io.Reader = r.Body
+		limit := maxBody
 		if maxBody < math.MaxInt64 {
-			reader = io.LimitReader(r.Body, maxBody+1)
-		} else {
-			reader = io.LimitReader(r.Body, maxBody)
+			limit = maxBody + 1
 		}
-
-		body, err := io.ReadAll(reader)
+		body, err := io.ReadAll(io.LimitReader(r.Body, limit))
 		if err != nil {
 			return nil, fmt.Errorf("read JSON body: %w", err)
 		}
@@ -239,20 +247,16 @@ func readFields(r *http.Request, schema *plug.Schema, method plug.Method, bindin
 	var query map[string][]string
 	if r.URL.RawQuery != "" {
 		query = r.URL.Query()
-		known := make(map[string]bool, len(method.Fields))
-		for _, field := range method.Fields {
-			known[field.Name] = true
-		}
 		for name := range query {
-			if !known[name] {
+			if !compiled.known[name] {
 				return nil, fmt.Errorf("unknown query parameter %q", name)
 			}
 		}
 	}
 
-	for _, field := range method.Fields {
+	for i, field := range method.Fields {
 		text, present := query[field.Name]
-		if strings.Contains(binding.Path, "{"+field.Name+"}") || strings.Contains(binding.Path, "{"+field.Name+"...}") {
+		if compiled.path[i] {
 			text = []string{r.PathValue(field.Name)}
 			present = true
 		}
@@ -271,6 +275,15 @@ func readFields(r *http.Request, schema *plug.Schema, method plug.Method, bindin
 	}
 
 	return values, nil
+}
+
+func findType(schema *plug.Schema, name string) *plug.Type {
+	for i := range schema.Types {
+		if schema.Types[i].Name == name {
+			return &schema.Types[i]
+		}
+	}
+	return nil
 }
 
 func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Value) error {
@@ -298,13 +311,7 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 		return nil
 	}
 
-	var typ *plug.Type
-	for i := range schema.Types {
-		if schema.Types[i].Name == expr.Name {
-			typ = &schema.Types[i]
-			break
-		}
-	}
+	typ := findType(schema, expr.Name)
 	if typ == nil {
 		return nil
 	}
@@ -403,20 +410,20 @@ func textJSON(schema *plug.Schema, expr plug.TypeExpr, values []string) (jsontex
 
 func scalarJSON(schema *plug.Schema, expr plug.TypeExpr, value string) (jsontext.Value, error) {
 	name := expr.Name
-	for _, typ := range schema.Types {
-		if typ.Name == name && typ.Kind == plug.TypeNewtype {
-			name = typ.Underlying
-			break
-		}
+	if typ := findType(schema, name); typ != nil && typ.Kind == plug.TypeNewtype {
+		name = typ.Underlying
 	}
 
 	switch name {
 	case "bool":
-		b, err := strconv.ParseBool(value)
-		if err != nil {
-			return nil, fmt.Errorf("parse bool %q: %w", value, err)
+		switch value {
+		case "true":
+			return jsontext.Value("true"), nil
+		case "false":
+			return jsontext.Value("false"), nil
+		default:
+			return nil, fmt.Errorf("parse bool %q: expected true or false", value)
 		}
-		return json.Marshal(b)
 	case "i32", "i64":
 		v, err := strconv.ParseInt(value, 10, 64)
 		if err != nil {
@@ -448,18 +455,19 @@ func scalarJSON(schema *plug.Schema, expr plug.TypeExpr, value string) (jsontext
 
 func writeMethodError[Request, Response any](
 	w http.ResponseWriter,
-	method plugimpl.RPC[Request, Response],
+	rpc plugimpl.RPC[Request, Response],
 	err error,
 ) {
-	if match := method.Errors().Match; match != nil {
-		id, value, ok := match(err)
-		if info, found := plugimpl.LookupConstructor(method.Schema(), id); ok && found && value != nil {
-			status := info.HTTPStatus
-			if status == 0 {
-				status = http.StatusBadRequest
+	if match := rpc.Errors().Match; match != nil {
+		if id, value, ok := match(err); ok && value != nil {
+			if info, found := plugimpl.LookupConstructor(rpc.Schema(), id); found {
+				status := info.HTTPStatus
+				if status == 0 {
+					status = http.StatusBadRequest
+				}
+				writeError(w, status, info.Name, value, value)
+				return
 			}
-			writeError(w, status, info.Name, value, value)
-			return
 		}
 	}
 
@@ -483,7 +491,7 @@ func writeMethodError[Request, Response any](
 	writeError(w, http.StatusInternalServerError, "internal", err, nil)
 }
 
-type errorEnvelope struct {
+type errorResponse struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Details any    `json:"details,omitzero"`
@@ -497,7 +505,7 @@ func writeError(w http.ResponseWriter, status int, code string, err error, detai
 	if status == http.StatusInternalServerError {
 		msg = "internal server error"
 	}
-	json.MarshalEncode(jsontext.NewEncoder(w), errorEnvelope{
+	json.MarshalEncode(jsontext.NewEncoder(w), errorResponse{
 		Code:    code,
 		Message: msg,
 		Details: details,
@@ -511,12 +519,10 @@ type jsonBuffer struct {
 	enc  *jsontext.Encoder
 }
 
-type bufferPool struct {
-	pool sync.Pool
-}
+var jsonBufPool sync.Pool
 
-func (p *bufferPool) encode(value any) (*jsonBuffer, error) {
-	buf, _ := p.pool.Get().(*jsonBuffer)
+func encodeJSON(value any) (*jsonBuffer, error) {
+	buf, _ := jsonBufPool.Get().(*jsonBuffer)
 	if buf == nil {
 		buf = &jsonBuffer{}
 		buf.enc = jsontext.NewEncoder(&buf.data)
@@ -525,14 +531,15 @@ func (p *bufferPool) encode(value any) (*jsonBuffer, error) {
 	buf.data.Reset()
 	buf.enc.Reset(&buf.data)
 	if err := json.MarshalEncode(buf.enc, value); err != nil {
+		putJSONBuffer(buf)
 		return nil, err
 	}
 
 	return buf, nil
 }
 
-func (p *bufferPool) put(buf *jsonBuffer) {
+func putJSONBuffer(buf *jsonBuffer) {
 	if buf.data.Cap() <= maxRetainedBufferSize {
-		p.pool.Put(buf)
+		jsonBufPool.Put(buf)
 	}
 }
