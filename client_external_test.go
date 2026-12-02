@@ -346,7 +346,7 @@ func security() plug.Security {
 				Subject: "test",
 			}, nil
 		},
-		Authorize: func(context.Context, plug.Principal, string, plug.MethodInfo, any) error { return nil },
+		Authorize: func(context.Context, plug.Principal, string, plug.Method, any) error { return nil },
 	}
 }
 

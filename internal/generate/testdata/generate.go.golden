@@ -379,13 +379,13 @@ var Schema = plug.Schema{
 	Documentation: "golden describes generator golden tests.\n\nRead an [Item] with [golden.get]. See [the guide].\n\n[the guide]: https://example.com/guide",
 	Fingerprint:   [32]byte{0xec, 0xce, 0x87, 0x21, 0x3e, 0xae, 0x6b, 0x1a, 0x09, 0x8a, 0xde, 0x07, 0xd8, 0x5b, 0x3d, 0x8e, 0x5a, 0x25, 0xe4, 0x3e, 0x50, 0xaf, 0xb1, 0x55, 0x98, 0x17, 0x93, 0xbd, 0xbb, 0x6e, 0x83, 0x6a},
 	Source:        "// golden describes generator golden tests.\n//\n// Read an [Item] with [golden.get]. See [the guide].\n//\n// [the guide]: https://example.com/guide\npackage golden version 1\n\n// item.read allows callers to read items.\npermission item.read\n\n// ItemID represents an item identifier.\ntype ItemID = i64\n\n// APIError represents an item API error.\ntype APIError\n\n// invalid indicates that an item request was invalid.\ninvalid\n  // reason contains the failure reason.\n  reason: string\n= APIError httpStatus 400\n\n// notFound indicates that an item was not found.\nnotFound\n  // id identifies the missing item.\n  id: ItemID\n= APIError httpStatus 404\n\n// Choice represents an item choice.\ntype Choice\n\n// left represents the left choice.\nleft\n  // label contains the choice label.\n  label: string\n= Choice\n\n// right represents the right choice.\nright = Choice\n\n// item represents an item.\nitem\n  // id identifies the item.\n  id: ItemID\n  // labels contains item labels.\n  labels: list<string>\n  // values contains nested values.\n  values: list<list<u32>>\n  // choice selects the item choice.\n  choice: Choice\n  // note contains an optional note.\n  note: string?\n= Item\n\n// failed reports that a stream could not be opened.\nfailed\n  // reason describes the failure.\n  reason: string\n= OpenError\n\n// golden.attach opens a raw stream without request fields.\ngolden.attach -> raw public\n\n// golden.connect opens a raw stream or returns a declared error.\ngolden.connect\n  // id identifies the stream.\n  id: ItemID\n-> raw\n  throws OpenError\n  public\n\n// golden.get returns an item when it exists.\n//\n// # Lookup\n//\n// See [Item], [golden.update], and [golden.open]. Unknown [Missing] stays literal.\n//\n//   - Return an [Item].\n//   - Report an [APIError] on failure.\n//\n// Example:\n//\n//\t[golden.get] id: 1\n//\t    [Item]\ngolden.get\n  // id identifies the item.\n  //\n  // Use the [ItemID] from [golden.update].\n  id: ItemID\n  // labels filters item labels.\n  labels: list<string>?\n  // token carries an opaque token.\n  token: bytes?\n-> Item?\n  throws APIError\n  requires item.read\n  http GET \"/items/{id}\"\n  http POST \"/lookup\"\n\n// golden.listItems lists items up to the optional limit.\ngolden.listItems\n  // limit caps the number of returned items.\n  limit: u32?\n-> list<Item>\n  public\n  http GET \"/items\"\n\n// golden.open opens a raw stream.\ngolden.open\n  // id identifies the stream.\n  id: ItemID\n-> raw public\n\n// golden.ping checks service health.\ngolden.ping -> void\n  public\n  http GET \"/healthz\"\n\n// golden.update updates an item.\ngolden.update\n  // id identifies the item.\n  id: ItemID\n  // item contains the replacement item.\n  item: Item\n-> void\n  public\n  http PUT \"/items/{id}\"\n",
-	Permissions: []plug.PermissionInfo{
+	Permissions: []plug.Permission{
 		{
 			Name:          "item.read",
 			Documentation: "item.read allows callers to read items.",
 		},
 	},
-	Types: []plug.TypeInfo{
+	Types: []plug.Type{
 		{
 			Name:          "ItemID",
 			Documentation: "ItemID represents an item identifier.",
@@ -397,13 +397,13 @@ var Schema = plug.Schema{
 			Documentation: "APIError represents an item API error.",
 			Kind:          plug.TypeSum,
 			Error:         true,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "invalid",
 					Documentation: "invalid indicates that an item request was invalid.",
 					ID:            0x1904763d,
 					HTTPStatus:    400,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "reason",
 							Documentation: "reason contains the failure reason.",
@@ -416,7 +416,7 @@ var Schema = plug.Schema{
 					Documentation: "notFound indicates that an item was not found.",
 					ID:            0x0543fee0,
 					HTTPStatus:    404,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "id",
 							Documentation: "id identifies the missing item.",
@@ -430,12 +430,12 @@ var Schema = plug.Schema{
 			Name:          "Choice",
 			Documentation: "Choice represents an item choice.",
 			Kind:          plug.TypeSum,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "left",
 					Documentation: "left represents the left choice.",
 					ID:            0xe6f07266,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "label",
 							Documentation: "label contains the choice label.",
@@ -454,12 +454,12 @@ var Schema = plug.Schema{
 			Name:          "Item",
 			Documentation: "item represents an item.",
 			Kind:          plug.TypeRecord,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "item",
 					Documentation: "item represents an item.",
 					ID:            0x902b1806,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "id",
 							Documentation: "id identifies the item.",
@@ -494,12 +494,12 @@ var Schema = plug.Schema{
 			Documentation: "failed reports that a stream could not be opened.",
 			Kind:          plug.TypeRecord,
 			Error:         true,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "failed",
 					Documentation: "failed reports that a stream could not be opened.",
 					ID:            0xd1a0ae61,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "reason",
 							Documentation: "reason describes the failure.",
@@ -510,7 +510,7 @@ var Schema = plug.Schema{
 			},
 		},
 	},
-	Methods: []plug.MethodInfo{
+	Methods: []plug.Method{
 		{
 			Name:          "golden.attach",
 			Documentation: "golden.attach opens a raw stream without request fields.",
@@ -522,7 +522,7 @@ var Schema = plug.Schema{
 			Name:          "golden.connect",
 			Documentation: "golden.connect opens a raw stream or returns a declared error.",
 			ID:            0x70d90e2f,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "id",
 					Documentation: "id identifies the stream.",
@@ -537,7 +537,7 @@ var Schema = plug.Schema{
 			Name:          "golden.get",
 			Documentation: "golden.get returns an item when it exists.\n\n# Lookup\n\nSee [Item], [golden.update], and [golden.open]. Unknown [Missing] stays literal.\n\n  - Return an [Item].\n  - Report an [APIError] on failure.\n\nExample:\n\n\t[golden.get] id: 1\n\t    [Item]",
 			ID:            0x47552714,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "id",
 					Documentation: "id identifies the item.\n\nUse the [ItemID] from [golden.update].",
@@ -557,7 +557,7 @@ var Schema = plug.Schema{
 			Response:   plugimpl.OptionalType(plugimpl.NamedType("Item")),
 			Error:      "APIError",
 			Permission: "item.read",
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "GET",
 					Path: "/items/{id}",
@@ -572,7 +572,7 @@ var Schema = plug.Schema{
 			Name:          "golden.listItems",
 			Documentation: "golden.listItems lists items up to the optional limit.",
 			ID:            0xdfcb3d69,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "limit",
 					Documentation: "limit caps the number of returned items.",
@@ -581,7 +581,7 @@ var Schema = plug.Schema{
 			},
 			Response: plugimpl.ListType(plugimpl.NamedType("Item")),
 			Public:   true,
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "GET",
 					Path: "/items",
@@ -592,7 +592,7 @@ var Schema = plug.Schema{
 			Name:          "golden.open",
 			Documentation: "golden.open opens a raw stream.",
 			ID:            0x54a2dc78,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "id",
 					Documentation: "id identifies the stream.",
@@ -608,7 +608,7 @@ var Schema = plug.Schema{
 			ID:            0x3d89a83d,
 			Response:      plugimpl.PrimitiveType("void"),
 			Public:        true,
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "GET",
 					Path: "/healthz",
@@ -619,7 +619,7 @@ var Schema = plug.Schema{
 			Name:          "golden.update",
 			Documentation: "golden.update updates an item.",
 			ID:            0xb9d9b07c,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "id",
 					Documentation: "id identifies the item.",
@@ -633,7 +633,7 @@ var Schema = plug.Schema{
 			},
 			Response: plugimpl.PrimitiveType("void"),
 			Public:   true,
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "PUT",
 					Path: "/items/{id}",
@@ -928,21 +928,21 @@ var codecUpdateRequest = plugimpl.Codec[UpdateRequest]{
 	},
 }
 
-var methodAttach = plugimpl.NewRawMethod(
+var methodAttach = plugimpl.NewRawRPC(
 	&Schema,
 	methodIDAttach,
 	plugimpl.VoidCodec,
 	plugimpl.ErrorCodec{},
 )
 
-var methodConnect = plugimpl.NewRawMethod(
+var methodConnect = plugimpl.NewRawRPC(
 	&Schema,
 	methodIDConnect,
 	codecConnectRequest,
 	errorsOpenError,
 )
 
-var methodGet = plugimpl.NewMethod(
+var methodGet = plugimpl.NewRPC(
 	&Schema,
 	methodIDGet,
 	codecGetRequest,
@@ -950,7 +950,7 @@ var methodGet = plugimpl.NewMethod(
 	errorsAPIError,
 )
 
-var methodListItems = plugimpl.NewMethod(
+var methodListItems = plugimpl.NewRPC(
 	&Schema,
 	methodIDListItems,
 	codecListItemsRequest,
@@ -958,14 +958,14 @@ var methodListItems = plugimpl.NewMethod(
 	plugimpl.ErrorCodec{},
 )
 
-var methodOpen = plugimpl.NewRawMethod(
+var methodOpen = plugimpl.NewRawRPC(
 	&Schema,
 	methodIDOpen,
 	codecOpenRequest,
 	plugimpl.ErrorCodec{},
 )
 
-var methodPing = plugimpl.NewMethod(
+var methodPing = plugimpl.NewRPC(
 	&Schema,
 	methodIDPing,
 	plugimpl.VoidCodec,
@@ -973,7 +973,7 @@ var methodPing = plugimpl.NewMethod(
 	plugimpl.ErrorCodec{},
 )
 
-var methodUpdate = plugimpl.NewMethod(
+var methodUpdate = plugimpl.NewRPC(
 	&Schema,
 	methodIDUpdate,
 	codecUpdateRequest,
@@ -1001,30 +1001,29 @@ type Handlers struct {
 
 // RegisterHandlers registers every handler with server atomically. All fields must be non-nil.
 func RegisterHandlers(server *plug.Server, h Handlers) error {
-	batch := make([]plugimpl.Registration, 0, 7)
-	if err := plugimpl.AppendRawHandlerNoReq(&batch, methodAttach, h.Attach, "Attach"); err != nil {
-		return err
+	var handleAttach func(context.Context, plugimpl.Void, *plug.RawStream) error
+	if h.Attach != nil {
+		handleAttach = func(ctx context.Context, _ plugimpl.Void, stream *plug.RawStream) error { return h.Attach(ctx, stream) }
 	}
-	if err := plugimpl.AppendRawHandler(&batch, methodConnect, h.Connect, "Connect"); err != nil {
-		return err
+	var handlePing func(context.Context, plugimpl.Void) (plugimpl.Void, error)
+	if h.Ping != nil {
+		handlePing = func(ctx context.Context, _ plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, h.Ping(ctx) }
 	}
-	if err := plugimpl.AppendHandler(&batch, methodGet, h.Get, "Get"); err != nil {
-		return err
+	var handleUpdate func(context.Context, UpdateRequest) (plugimpl.Void, error)
+	if h.Update != nil {
+		handleUpdate = func(ctx context.Context, req UpdateRequest) (plugimpl.Void, error) {
+			return plugimpl.Void{}, h.Update(ctx, req)
+		}
 	}
-	if err := plugimpl.AppendHandler(&batch, methodListItems, h.ListItems, "ListItems"); err != nil {
-		return err
-	}
-	if err := plugimpl.AppendRawHandler(&batch, methodOpen, h.Open, "Open"); err != nil {
-		return err
-	}
-	if err := plugimpl.AppendHandlerNoReqVoid(&batch, methodPing, h.Ping, "Ping"); err != nil {
-		return err
-	}
-	if err := plugimpl.AppendHandlerVoid(&batch, methodUpdate, h.Update, "Update"); err != nil {
-		return err
-	}
-
-	return server.RegisterHandlers(batch)
+	return server.RegisterHandlers(
+		plugimpl.NewRawHandler(methodAttach, handleAttach, "Attach"),
+		plugimpl.NewRawHandler(methodConnect, h.Connect, "Connect"),
+		plugimpl.NewHandler(methodGet, h.Get, "Get"),
+		plugimpl.NewHandler(methodListItems, h.ListItems, "ListItems"),
+		plugimpl.NewRawHandler(methodOpen, h.Open, "Open"),
+		plugimpl.NewHandler(methodPing, handlePing, "Ping"),
+		plugimpl.NewHandler(methodUpdate, handleUpdate, "Update"),
+	)
 }
 
 // Client is the typed golden client.

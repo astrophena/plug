@@ -61,13 +61,13 @@ func New(schema *plug.Schema) (http.Handler, error) {
 
 func (b *browser) initMethods() {
 	methods := slices.Clone(b.schema.Methods)
-	slices.SortFunc(methods, func(a, b plug.MethodInfo) int {
+	slices.SortFunc(methods, func(a, b plug.Method) int {
 		return strings.Compare(a.Name, b.Name)
 	})
 
 	for _, info := range methods {
 		item := method{
-			MethodInfo: info,
+			Method: info,
 		}
 		b.httpRoutes += len(info.HTTP)
 
@@ -87,16 +87,16 @@ func (b *browser) initMethods() {
 
 func (b *browser) initTypes() {
 	types := slices.Clone(b.schema.Types)
-	slices.SortFunc(types, func(a, b plug.TypeInfo) int {
+	slices.SortFunc(types, func(a, b plug.Type) int {
 		return strings.Compare(a.Name, b.Name)
 	})
 
 	for _, typ := range types {
 		item := typeDoc{
-			TypeInfo: typ,
+			Type: typ,
 		}
 		for _, m := range b.methods {
-			info := m.MethodInfo
+			info := m.Method
 			if usesType(info.Fields, typ.Name) {
 				item.Requests = append(item.Requests, info)
 			}
@@ -233,8 +233,8 @@ type browser struct {
 }
 
 type method struct {
-	plug.MethodInfo
-	Errors []plug.ConstructorInfo
+	plug.Method
+	Errors []plug.Constructor
 }
 
 type category struct {
@@ -245,11 +245,11 @@ type category struct {
 }
 
 type typeDoc struct {
-	plug.TypeInfo
-	Requests  []plug.MethodInfo
-	Responses []plug.MethodInfo
-	Failures  []plug.MethodInfo
-	Types     []plug.TypeInfo
+	plug.Type
+	Requests  []plug.Method
+	Responses []plug.Method
+	Failures  []plug.Method
+	Types     []plug.Type
 }
 
 type page struct {
@@ -449,10 +449,10 @@ type declaration struct {
 	Documentation string
 	ID            uint32
 	HTTPStatus    int
-	Fields        []plug.FieldInfo
+	Fields        []plug.Field
 }
 
-func typeDeclarations(typ plug.TypeInfo) []declaration {
+func typeDeclarations(typ plug.Type) []declaration {
 	if typ.Kind == plug.TypeNewtype {
 		return []declaration{
 			{
@@ -487,7 +487,7 @@ func typeDeclarations(typ plug.TypeInfo) []declaration {
 	return result
 }
 
-func methodDeclaration(method plug.MethodInfo) string {
+func methodDeclaration(method plug.Method) string {
 	var sb strings.Builder
 	sb.WriteString(method.Name)
 	for _, field := range method.Fields {
@@ -517,7 +517,7 @@ func methodDeclaration(method plug.MethodInfo) string {
 	return sb.String()
 }
 
-func typeKind(typ plug.TypeInfo) string {
+func typeKind(typ plug.Type) string {
 	if typ.Error {
 		return "error"
 	}
@@ -550,14 +550,14 @@ func typeSyntax(expr plug.TypeExpr) string {
 	return sb.String()
 }
 
-func hasDocs(fields []plug.FieldInfo) bool {
-	return slices.ContainsFunc(fields, func(field plug.FieldInfo) bool {
+func hasDocs(fields []plug.Field) bool {
+	return slices.ContainsFunc(fields, func(field plug.Field) bool {
 		return field.Documentation != ""
 	})
 }
 
-func usesType(fields []plug.FieldInfo, name string) bool {
-	return slices.ContainsFunc(fields, func(field plug.FieldInfo) bool {
+func usesType(fields []plug.Field, name string) bool {
+	return slices.ContainsFunc(fields, func(field plug.Field) bool {
 		return typeReferences(field.Type, name)
 	})
 }

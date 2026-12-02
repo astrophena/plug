@@ -44,19 +44,19 @@ var Schema = plug.Schema{
 	Documentation: "rawtest exercises raw streams in the core package tests.",
 	Fingerprint:   [32]byte{0x40, 0xe7, 0x96, 0xd5, 0x1e, 0x65, 0x86, 0x1d, 0x3e, 0xe1, 0xb8, 0xd9, 0x65, 0x67, 0xe5, 0xee, 0xe7, 0xdf, 0x32, 0x1f, 0xcb, 0xae, 0xcb, 0xfb, 0x93, 0x5d, 0x72, 0xc0, 0x0b, 0xf9, 0xd6, 0x81},
 	Source:        "// rawtest exercises raw streams in the core package tests.\npackage rawtest version 1\n\n// denied rejects a raw stream before acceptance.\ndenied\n  // reason explains the rejection.\n  reason: string\n= OpenError\n\n// rawtest.connect opens a dedicated byte stream.\nrawtest.connect\n  // message identifies the stream.\n  message: string\n-> raw\n  throws OpenError\n  public\n\n// rawtest.ping checks a framed connection before a raw request.\nrawtest.ping -> void public\n",
-	Permissions:   []plug.PermissionInfo{},
-	Types: []plug.TypeInfo{
+	Permissions:   []plug.Permission{},
+	Types: []plug.Type{
 		{
 			Name:          "OpenError",
 			Documentation: "denied rejects a raw stream before acceptance.",
 			Kind:          plug.TypeRecord,
 			Error:         true,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "denied",
 					Documentation: "denied rejects a raw stream before acceptance.",
 					ID:            0x59f3e186,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "reason",
 							Documentation: "reason explains the rejection.",
@@ -67,12 +67,12 @@ var Schema = plug.Schema{
 			},
 		},
 	},
-	Methods: []plug.MethodInfo{
+	Methods: []plug.Method{
 		{
 			Name:          "rawtest.connect",
 			Documentation: "rawtest.connect opens a dedicated byte stream.",
 			ID:            0x323004e0,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "message",
 					Documentation: "message identifies the stream.",
@@ -143,14 +143,14 @@ var codecConnectRequest = plugimpl.Codec[ConnectRequest]{
 	},
 }
 
-var methodConnect = plugimpl.NewRawMethod(
+var methodConnect = plugimpl.NewRawRPC(
 	&Schema,
 	methodIDConnect,
 	codecConnectRequest,
 	errorsOpenError,
 )
 
-var methodPing = plugimpl.NewMethod(
+var methodPing = plugimpl.NewRPC(
 	&Schema,
 	methodIDPing,
 	plugimpl.VoidCodec,
@@ -168,15 +168,14 @@ type Handlers struct {
 
 // RegisterHandlers registers every handler with server atomically. All fields must be non-nil.
 func RegisterHandlers(server *plug.Server, h Handlers) error {
-	batch := make([]plugimpl.Registration, 0, 2)
-	if err := plugimpl.AppendRawHandler(&batch, methodConnect, h.Connect, "Connect"); err != nil {
-		return err
+	var handlePing func(context.Context, plugimpl.Void) (plugimpl.Void, error)
+	if h.Ping != nil {
+		handlePing = func(ctx context.Context, _ plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, h.Ping(ctx) }
 	}
-	if err := plugimpl.AppendHandlerNoReqVoid(&batch, methodPing, h.Ping, "Ping"); err != nil {
-		return err
-	}
-
-	return server.RegisterHandlers(batch)
+	return server.RegisterHandlers(
+		plugimpl.NewRawHandler(methodConnect, h.Connect, "Connect"),
+		plugimpl.NewHandler(methodPing, handlePing, "Ping"),
+	)
 }
 
 // Client is the typed rawtest client.

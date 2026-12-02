@@ -224,7 +224,7 @@ templ typeGrid(page page, types []typeDoc) {
 			<article class="list-item" data-filter-item>
 				<div class="list-item-title">
 					<a href={ page.typeURL(typ.Name) }>{ typ.Name }</a>
-					<span class="kind">{ typeKind(typ.TypeInfo) }</span>
+					<span class="kind">{ typeKind(typ.Type) }</span>
 				</div>
 				if typ.Documentation != "" {
 					@docComment(page, typ.Documentation)
@@ -255,7 +255,7 @@ templ methodPage(page page, method method) {
 			<p class="muted"><code>public</code> requires no Plug permission. The server may still require authentication.</p>
 		}
 		<h2>Declaration</h2>
-		@code(page, methodDeclaration(method.MethodInfo))
+		@code(page, methodDeclaration(method.Method))
 		if len(method.Fields) > 0 {
 			<h2>Parameters</h2>
 			<table>
@@ -324,7 +324,7 @@ templ methodPage(page page, method method) {
 		if len(method.HTTP) > 0 {
 			<h2>HTTP</h2>
 			<p>These routes call the same method and return JSON.</p>
-			for _, example := range page.browser.httpExamples(method.MethodInfo, page.origin) {
+			for _, example := range page.browser.httpExamples(method.Method, page.origin) {
 				<article class="http-example">
 					<div class="route"><span class="verb">{ example.Binding.Verb }</span><code>{ example.Binding.Path }</code></div>
 					if len(example.Fields) == 0 {
@@ -337,7 +337,7 @@ templ methodPage(page page, method method) {
 								for _, field := range example.Fields {
 									<tr>
 										<td>
-											@fieldName(field.FieldInfo)
+											@fieldName(field.Field)
 										</td>
 										<td>{ field.Location }</td>
 										<td>{ field.Representation }</td>
@@ -392,7 +392,7 @@ templ methodPage(page page, method method) {
 
 templ typePage(page page, typ typeDoc) {
 	@layout(page) {
-		<div class="eyebrow">{ typeKind(typ.TypeInfo) }</div>
+		<div class="eyebrow">{ typeKind(typ.Type) }</div>
 		<h1>{ typ.Name }</h1>
 		if typ.Documentation != "" {
 			<div class="lead">
@@ -400,7 +400,7 @@ templ typePage(page page, typ typeDoc) {
 			</div>
 		}
 		<h2>Declaration</h2>
-		for _, declaration := range typeDeclarations(typ.TypeInfo) {
+		for _, declaration := range typeDeclarations(typ.Type) {
 			<article class="definition">
 				if declaration.Documentation != "" && declaration.Documentation != typ.Documentation {
 					@docComment(page, declaration.Documentation)
@@ -458,7 +458,7 @@ templ typePage(page page, typ typeDoc) {
 				} else {
 					<p>Records use schema field names as JSON keys.</p>
 				}
-				<pre class="json-example"><code>{ page.browser.exampleTypeJSON(typ.TypeInfo) }</code></pre>
+				<pre class="json-example"><code>{ page.browser.exampleTypeJSON(typ.Type) }</code></pre>
 			</section>
 		}
 		if len(typ.Requests) > 0 || len(typ.Responses) > 0 || len(typ.Failures) > 0 || len(typ.Types) > 0 {
@@ -529,7 +529,7 @@ templ logo() {
 	</svg>
 }
 
-templ fieldName(field plug.FieldInfo) {
+templ fieldName(field plug.Field) {
 	<code>{ field.Name }</code>
 	if field.Type.Optional {
 		<span class="field-presence optional">Optional</span>
@@ -538,7 +538,7 @@ templ fieldName(field plug.FieldInfo) {
 	}
 }
 
-templ methodLinks(page page, title string, methods []plug.MethodInfo) {
+templ methodLinks(page page, title string, methods []plug.Method) {
 	<div class="callout">
 		<h3>{ title }</h3>
 		<ul>

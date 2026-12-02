@@ -41,7 +41,7 @@ func JSON(s plug.Schema) ([]byte, error) {
 	}
 
 	types := slices.Clone(s.Types)
-	slices.SortFunc(types, func(a, b plug.TypeInfo) int {
+	slices.SortFunc(types, func(a, b plug.Type) int {
 		return strings.Compare(a.Name, b.Name)
 	})
 	for i, typ := range types {
@@ -184,7 +184,7 @@ type jsonCategory struct {
 	Methods       []string `json:"methods"`
 }
 
-func jsonFields(fields []plug.FieldInfo) []jsonField {
+func jsonFields(fields []plug.Field) []jsonField {
 	result := make([]jsonField, len(fields))
 	for i, field := range fields {
 		result[i] = jsonField{

@@ -23,7 +23,7 @@ func ExampleNewServer() {
 					Subject: "local-peer",
 				}, nil
 			},
-			Authorize: func(_ context.Context, _ plug.Principal, permission string, _ plug.MethodInfo, _ any) error {
+			Authorize: func(_ context.Context, _ plug.Principal, permission string, _ plug.Method, _ any) error {
 				if permission != greeter.PermissionUserRead {
 					return fmt.Errorf("unknown permission %q", permission)
 				}

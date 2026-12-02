@@ -67,26 +67,23 @@ func TestServerCallbacks(t *testing.T) {
 
 func TestServerRegistration(t *testing.T) {
 	var (
-		sch  = echoSchema("string")
-		s    = newServer(t, sch, ServerOptions{})
-		m    = plugimpl.NewMethod(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
-		regs []plugimpl.Registration
+		sch = echoSchema("string")
+		s   = newServer(t, sch, ServerOptions{})
+		m   = plugimpl.NewRPC(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
+		h   = plugimpl.NewHandler(m, func(_ context.Context, v string) (string, error) { return v, nil }, "Echo")
 	)
-	if err := plugimpl.AppendHandler(&regs, m, func(_ context.Context, v string) (string, error) { return v, nil }, "Echo"); err != nil {
-		t.Fatal(err)
-	}
 
-	if err := s.RegisterHandlers(append(regs, regs[0])); err == nil {
-		t.Fatal("registered duplicate handlers in a batch")
+	if err := s.RegisterHandlers(h, h); err == nil {
+		t.Fatal("registered duplicate handlers in one call")
 	}
 	if err := s.Seal(); err == nil || !strings.Contains(err.Error(), "test.echo") {
 		t.Fatalf("Seal() = %v; want missing echo handler", err)
 	}
 
-	if err := s.RegisterHandlers(regs); err != nil {
+	if err := s.RegisterHandlers(h); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RegisterHandlers(regs); err == nil {
+	if err := s.RegisterHandlers(h); err == nil {
 		t.Fatal("registered duplicate handlers")
 	}
 	for range 2 {
@@ -94,21 +91,21 @@ func TestServerRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.RegisterHandlers(regs); err == nil {
+	if err := s.RegisterHandlers(h); err == nil {
 		t.Fatal("registered after sealing")
 	}
 }
 
 func TestServerOwnsSchema(t *testing.T) {
 	sch := echoSchema("string")
-	sch.Categories = []CategoryInfo{
+	sch.Categories = []Category{
 		{
 			Name:    "Methods",
 			Methods: []string{"test.echo"},
 		},
 	}
 	sch.Methods[0].Response = plugimpl.ListType(plugimpl.PrimitiveType("string"))
-	sch.Methods[0].HTTP = []HTTPBindingInfo{
+	sch.Methods[0].HTTP = []HTTPBinding{
 		{
 			Verb: "GET",
 			Path: "/echo",
@@ -351,7 +348,7 @@ func TestServerCancelReuse(t *testing.T) {
 
 func TestServerPermissions(t *testing.T) {
 	sch := echoSchema("string")
-	sch.Permissions = []PermissionInfo{
+	sch.Permissions = []Permission{
 		{
 			Name: "echo",
 		},
@@ -361,16 +358,12 @@ func TestServerPermissions(t *testing.T) {
 	var (
 		s = newServer(t, sch, ServerOptions{
 			Security: Security{
-				Authorize: func(context.Context, Principal, string, MethodInfo, any) error { return nil },
+				Authorize: func(context.Context, Principal, string, Method, any) error { return nil },
 			},
 		})
-		m    = plugimpl.NewMethod(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
-		regs []plugimpl.Registration
+		m = plugimpl.NewRPC(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
 	)
-	if err := plugimpl.AppendHandler(&regs, m, func(_ context.Context, v string) (string, error) { return v, nil }, "Echo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(regs); err != nil {
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(_ context.Context, v string) (string, error) { return v, nil }, "Echo")); err != nil {
 		t.Fatal(err)
 	}
 	c := connect(t, s, ClientOptions{})
@@ -385,12 +378,12 @@ func echoSchema(typ string) *Schema {
 		Family:      plugimpl.FamilyFingerprint("test", 1),
 		Fingerprint: [32]byte{1},
 		Source:      "package test version 1\ntest.echo value: " + typ + " -> " + typ + " public\n",
-		Methods: []MethodInfo{
+		Methods: []Method{
 			{
 				ID:     1,
 				Name:   "test.echo",
 				Public: true,
-				Fields: []FieldInfo{
+				Fields: []Field{
 					{
 						Name: "value",
 						Type: plugimpl.PrimitiveType(typ),
@@ -416,21 +409,17 @@ func newServer(t testing.TB, sch *Schema, opts ServerOptions) *Server {
 	return s
 }
 
-func echoServer(t *testing.T, h func(context.Context, string) (string, error), opts ServerOptions) (*Server, plugimpl.Method[string, string]) {
+func echoServer(t *testing.T, h func(context.Context, string) (string, error), opts ServerOptions) (*Server, plugimpl.RPC[string, string]) {
 	t.Helper()
 	var (
-		sch  = echoSchema("string")
-		s    = newServer(t, sch, opts)
-		m    = plugimpl.NewMethod(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
-		regs []plugimpl.Registration
+		sch = echoSchema("string")
+		s   = newServer(t, sch, opts)
+		m   = plugimpl.NewRPC(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
 	)
 	if h == nil {
 		h = func(_ context.Context, v string) (string, error) { return v, nil }
 	}
-	if err := plugimpl.AppendHandler(&regs, m, h, "Echo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(regs); err != nil {
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, h, "Echo")); err != nil {
 		t.Fatal(err)
 	}
 	return s, m
@@ -464,13 +453,9 @@ func cancelPeer(t *testing.T, limit uint32, h func(context.Context, uint32) (uin
 			},
 			ObserveCall: func(_ context.Context, e CallEvent) { events <- e },
 		})
-		m    = plugimpl.NewMethod(sch, 1, plugimpl.U32Codec, plugimpl.U32Codec, plugimpl.ErrorCodec{})
-		regs []plugimpl.Registration
+		m = plugimpl.NewRPC(sch, 1, plugimpl.U32Codec, plugimpl.U32Codec, plugimpl.ErrorCodec{})
 	)
-	if err := plugimpl.AppendHandler(&regs, m, h, "Echo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(regs); err != nil {
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, h, "Echo")); err != nil {
 		t.Fatal(err)
 	}
 

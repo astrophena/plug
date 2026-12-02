@@ -451,7 +451,7 @@ func (g *goHTTPGenerator) hasOptional() bool {
 func (g *goHTTPGenerator) urlImports() []string {
 	var useURL, useBase64, useStrconv bool
 	for _, m := range g.httpMethods {
-		for _, fields := range [][]plug.FieldInfo{m.pathFields, m.queryFields} {
+		for _, fields := range [][]plug.Field{m.pathFields, m.queryFields} {
 			useURL = useURL || len(fields) > 0
 			for _, field := range fields {
 				ref := field.Type

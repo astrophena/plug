@@ -195,7 +195,7 @@ func (g *goGenerator) typeContainsSum(ref plug.TypeExpr) bool {
 	return len(g.types[ref.Name].Constructors) > 1
 }
 
-func (g *goGenerator) writeStruct(name string, fields []plug.FieldInfo) {
+func (g *goGenerator) writeStruct(name string, fields []plug.Field) {
 	if len(fields) == 0 {
 		g.line("type %s struct{}", name)
 		g.line("")
@@ -220,7 +220,7 @@ func (g *goGenerator) writeStruct(name string, fields []plug.FieldInfo) {
 	g.line("")
 }
 
-func (g *goGenerator) writeErrorMethod(goName, ctorName string, fields []plug.FieldInfo) {
+func (g *goGenerator) writeErrorMethod(goName, ctorName string, fields []plug.Field) {
 	if len(fields) == 0 {
 		g.line("func (*%s) Error() string { return %q }", goName, ctorName)
 		return
@@ -354,24 +354,7 @@ type methodShape struct {
 	noRequest bool
 }
 
-func (m methodShape) registrationFunc() string {
-	switch {
-	case m.raw && m.noRequest:
-		return "AppendRawHandlerNoReq"
-	case m.raw:
-		return "AppendRawHandler"
-	case m.noRequest && m.void:
-		return "AppendHandlerNoReqVoid"
-	case m.noRequest:
-		return "AppendHandlerNoReq"
-	case m.void:
-		return "AppendHandlerVoid"
-	default:
-		return "AppendHandler"
-	}
-}
-
-func (g *goGenerator) methodShape(m plug.MethodInfo) methodShape {
+func (g *goGenerator) methodShape(m plug.Method) methodShape {
 	var (
 		name     = names.GoMethod(m.Name)
 		raw      = isRaw(m.Response)
@@ -437,7 +420,7 @@ func (g *generator) writeMethods() {
 		}
 
 		if isRaw(m.Response) {
-			g.line("var %s = plugimpl.NewRawMethod(", name)
+			g.line("var %s = plugimpl.NewRawRPC(", name)
 			g.line("\t&Schema,")
 			g.line("\t%s,", methodIDName(m.Name))
 			g.line("\t%s,", requestCodec)
@@ -447,7 +430,7 @@ func (g *generator) writeMethods() {
 			continue
 		}
 
-		g.line("var %s = plugimpl.NewMethod(", name)
+		g.line("var %s = plugimpl.NewRPC(", name)
 		g.line("\t&Schema,")
 		g.line("\t%s,", methodIDName(m.Name))
 		g.line("\t%s,", requestCodec)
@@ -487,16 +470,45 @@ func (g *generator) writeHandlers() {
 
 	g.line("// RegisterHandlers registers every handler with server atomically. All fields must be non-nil.")
 	g.line("func RegisterHandlers(server *plug.Server, h Handlers) error {")
-	g.line("\tbatch := make([]plugimpl.Registration, 0, %d)", len(g.methods))
+	var args []string
 	for _, m := range g.methods {
 		shape := g.methodShape(m)
-		g.line("\tif err := plugimpl.%s(&batch, %s, h.%s, %q); err != nil {", shape.registrationFunc(), methodName(m.Name), shape.name, shape.name)
-		g.line("\t\treturn err")
-		g.line("\t}")
+		newFn := "NewHandler"
+		if shape.raw {
+			newFn = "NewRawHandler"
+		}
+		handlerExpr := "h." + shape.name
+		if shape.raw && shape.noRequest {
+			handlerExpr = "handle" + shape.name
+			g.line("\tvar %s func(context.Context, plugimpl.Void, *plug.RawStream) error", handlerExpr)
+			g.line("\tif h.%s != nil {", shape.name)
+			g.line("\t\t%s = func(ctx context.Context, _ plugimpl.Void, stream *plug.RawStream) error { return h.%s(ctx, stream) }", handlerExpr, shape.name)
+			g.line("\t}")
+		} else if !shape.raw && (shape.noRequest || shape.void) {
+			handlerExpr = "handle" + shape.name
+			g.line("\tvar %s func(context.Context, %s) (%s, error)", handlerExpr, shape.request, shape.response)
+			g.line("\tif h.%s != nil {", shape.name)
+			switch {
+			case shape.noRequest && shape.void:
+				g.line("\t\t%s = func(ctx context.Context, _ plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, h.%s(ctx) }", handlerExpr, shape.name)
+			case shape.noRequest:
+				g.line("\t\t%s = func(ctx context.Context, _ plugimpl.Void) (%s, error) { return h.%s(ctx) }", handlerExpr, shape.response, shape.name)
+			default:
+				g.line("\t\t%s = func(ctx context.Context, req %s) (plugimpl.Void, error) { return plugimpl.Void{}, h.%s(ctx, req) }", handlerExpr, shape.request, shape.name)
+			}
+			g.line("\t}")
+		}
+		args = append(args, fmt.Sprintf("plugimpl.%s(%s, %s, %q)", newFn, methodName(m.Name), handlerExpr, shape.name))
 	}
-	g.line("")
-
-	g.line("\treturn server.RegisterHandlers(batch)")
+	if len(args) == 0 {
+		g.line("\treturn server.RegisterHandlers()")
+	} else {
+		g.line("\treturn server.RegisterHandlers(")
+		for _, arg := range args {
+			g.line("\t\t%s,", arg)
+		}
+		g.line("\t)")
+	}
 	g.line("}")
 	g.line("")
 }
@@ -557,7 +569,7 @@ func (g *generator) writeClient() {
 }
 
 func (g *generator) hasRawMethods() bool {
-	return slices.ContainsFunc(g.schema.Methods, func(m plug.MethodInfo) bool {
+	return slices.ContainsFunc(g.schema.Methods, func(m plug.Method) bool {
 		return isRaw(m.Response)
 	})
 }
@@ -607,7 +619,7 @@ func (g *generator) writeSchema() {
 	g.writeSchemaDoc("\t", s.Documentation)
 	g.line("\tFingerprint: [32]byte{%s},", byteLiteral(s.Fingerprint[:]))
 	g.line("\tSource: %s,", strconv.Quote(s.Source))
-	g.line("\tPermissions: []plug.PermissionInfo{")
+	g.line("\tPermissions: []plug.Permission{")
 	for _, p := range s.Permissions {
 		g.line("\t\t{")
 		g.line("\t\t\tName: %s,", strconv.Quote(p.Name))
@@ -617,7 +629,7 @@ func (g *generator) writeSchema() {
 	g.line("\t},")
 
 	if len(s.Categories) > 0 {
-		g.line("\tCategories: []plug.CategoryInfo{")
+		g.line("\tCategories: []plug.Category{")
 		for _, cat := range s.Categories {
 			g.line("\t\t{")
 			g.line("\t\t\tName: %s,", strconv.Quote(cat.Name))
@@ -633,7 +645,7 @@ func (g *generator) writeSchema() {
 		g.line("\t},")
 	}
 
-	g.line("\tTypes: []plug.TypeInfo{")
+	g.line("\tTypes: []plug.Type{")
 	for _, typ := range s.Types {
 		g.line("\t\t{")
 		g.line("\t\t\tName: %s,", strconv.Quote(typ.Name))
@@ -646,7 +658,7 @@ func (g *generator) writeSchema() {
 			g.line("\t\t\tError: true,")
 		}
 		if len(typ.Constructors) > 0 {
-			g.line("\t\t\tConstructors: []plug.ConstructorInfo{")
+			g.line("\t\t\tConstructors: []plug.Constructor{")
 			for _, c := range typ.Constructors {
 				g.line("\t\t\t\t{")
 				g.line("\t\t\t\t\tName: %s,", strconv.Quote(c.Name))
@@ -655,7 +667,7 @@ func (g *generator) writeSchema() {
 				if c.HTTPStatus != 0 {
 					g.line("\t\t\t\t\tHTTPStatus: %d,", c.HTTPStatus)
 				}
-				g.writeFieldInfo(c.Fields, "\t\t\t\t\t")
+				g.writeField(c.Fields, "\t\t\t\t\t")
 				g.line("\t\t\t\t},")
 			}
 			g.line("\t\t\t},")
@@ -664,13 +676,13 @@ func (g *generator) writeSchema() {
 	}
 	g.line("\t},")
 
-	g.line("\tMethods: []plug.MethodInfo{")
+	g.line("\tMethods: []plug.Method{")
 	for _, m := range s.Methods {
 		g.line("\t\t{")
 		g.line("\t\t\tName: %s,", strconv.Quote(m.Name))
 		g.writeSchemaDoc("\t\t\t", m.Documentation)
 		g.line("\t\t\tID: 0x%08x,", m.ID)
-		g.writeFieldInfo(m.Fields, "\t\t\t")
+		g.writeField(m.Fields, "\t\t\t")
 		g.line("\t\t\tResponse: %s,", typeExprLiteral(m.Response))
 		if m.Error != "" {
 			g.line("\t\t\tError: %s,", strconv.Quote(m.Error))
@@ -682,7 +694,7 @@ func (g *generator) writeSchema() {
 			g.line("\t\t\tPermission: %s,", strconv.Quote(m.Permission))
 		}
 		if len(m.HTTP) > 0 {
-			g.line("\t\t\tHTTP: []plug.HTTPBindingInfo{")
+			g.line("\t\t\tHTTP: []plug.HTTPBinding{")
 			for _, b := range m.HTTP {
 				g.line("\t\t\t\t{")
 				g.line("\t\t\t\t\tVerb: %s,", strconv.Quote(b.Verb))
@@ -711,12 +723,12 @@ func typeKindLiteral(kind plug.TypeKind) string {
 	}
 }
 
-func (g *generator) writeFieldInfo(fields []plug.FieldInfo, indent string) {
+func (g *generator) writeField(fields []plug.Field, indent string) {
 	if len(fields) == 0 {
 		return
 	}
 
-	g.line("%sFields: []plug.FieldInfo{", indent)
+	g.line("%sFields: []plug.Field{", indent)
 	for _, f := range fields {
 		g.line("%s\t{", indent)
 		g.line("%s\t\tName: %s,", indent, strconv.Quote(f.Name))

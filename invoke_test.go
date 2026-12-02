@@ -21,23 +21,19 @@ func TestInvoke(t *testing.T) {
 			Encode: func(*plugimpl.Encoder, []byte) { panic("encoded a local value") },
 			Decode: func(*plugimpl.Decoder) []byte { panic("decoded a local value") },
 		}
-		m = plugimpl.NewMethod(sch, 1, codec, codec, plugimpl.ErrorCodec{})
+		m = plugimpl.NewRPC(sch, 1, codec, codec, plugimpl.ErrorCodec{})
 		s = newServer(t, sch, ServerOptions{
 			Limits: Limits{
 				MaxDecodeBytes: 1,
 			},
 		})
 		calls int
-		regs  []plugimpl.Registration
 	)
-	if err := plugimpl.AppendHandler(&regs, m, func(_ context.Context, v []byte) ([]byte, error) {
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(_ context.Context, v []byte) ([]byte, error) {
 		calls++
 		v[0] = 42
 		return v, nil
-	}, "Echo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(regs); err != nil {
+	}, "Echo")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -53,7 +49,7 @@ func TestInvoke(t *testing.T) {
 	}
 	testutil.AssertEqual(t, req[0], byte(42))
 
-	wrong := plugimpl.NewMethod(sch, 1, plugimpl.I64Codec, codec, plugimpl.ErrorCodec{})
+	wrong := plugimpl.NewRPC(sch, 1, plugimpl.I64Codec, codec, plugimpl.ErrorCodec{})
 	if _, err := s.Invoke(t.Context(), wrong, 1); err == nil {
 		t.Fatal("invoked with mismatched Go types")
 	}
@@ -68,12 +64,12 @@ func TestInvokeError(t *testing.T) {
 		event CallEvent
 	)
 	sch.Methods[0].Error = "Failure"
-	sch.Types = []TypeInfo{
+	sch.Types = []Type{
 		{
 			Name:  "Failure",
 			Kind:  TypeRecord,
 			Error: true,
-			Constructors: []ConstructorInfo{
+			Constructors: []Constructor{
 				{
 					Name: "failed",
 					ID:   1,
@@ -82,18 +78,14 @@ func TestInvokeError(t *testing.T) {
 		},
 	}
 	var (
-		m = plugimpl.NewMethod(sch, 1, plugimpl.U32Codec, plugimpl.U32Codec, plugimpl.ErrorCodec{
+		m = plugimpl.NewRPC(sch, 1, plugimpl.U32Codec, plugimpl.U32Codec, plugimpl.ErrorCodec{
 			Match: func(err error) (uint32, error, bool) { return 1, err, errors.Is(err, cause) },
 		})
 		s = newServer(t, sch, ServerOptions{
 			ObserveCall: func(_ context.Context, e CallEvent) { event = e },
 		})
-		regs []plugimpl.Registration
 	)
-	if err := plugimpl.AppendHandler(&regs, m, func(context.Context, uint32) (uint32, error) { return 0, want }, "Echo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(regs); err != nil {
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(context.Context, uint32) (uint32, error) { return 0, want }, "Echo")); err != nil {
 		t.Fatal(err)
 	}
 

@@ -21,11 +21,11 @@ const (
 // Schema describes a Plug service.
 type Schema = plugimpl.Schema
 
-// TypeInfo describes a named schema type.
-type TypeInfo = plugimpl.TypeInfo
+// Type describes a named schema type.
+type Type = plugimpl.Type
 
-// ConstructorInfo describes a record or sum constructor.
-type ConstructorInfo = plugimpl.ConstructorInfo
+// Constructor describes a record or sum constructor.
+type Constructor = plugimpl.Constructor
 
 // TypeExprKind classifies a type expression.
 type TypeExprKind = plugimpl.TypeExprKind
@@ -39,20 +39,20 @@ const (
 // TypeExpr describes a schema type expression.
 type TypeExpr = plugimpl.TypeExpr
 
-// FieldInfo describes a request or constructor field.
-type FieldInfo = plugimpl.FieldInfo
+// Field describes a request or constructor field.
+type Field = plugimpl.Field
 
-// MethodInfo describes an RPC method.
-type MethodInfo = plugimpl.MethodInfo
+// Method describes an RPC method.
+type Method = plugimpl.Method
 
-// CategoryInfo groups schema types and methods.
-type CategoryInfo = plugimpl.CategoryInfo
+// Category groups schema types and methods.
+type Category = plugimpl.Category
 
-// PermissionInfo describes a permission.
-type PermissionInfo = plugimpl.PermissionInfo
+// Permission describes a permission.
+type Permission = plugimpl.Permission
 
-// HTTPBindingInfo describes an HTTP route declared by a method.
-type HTTPBindingInfo = plugimpl.HTTPBindingInfo
+// HTTPBinding describes an HTTP route declared by a method.
+type HTTPBinding = plugimpl.HTTPBinding
 
 // RemoteSchema describes a peer's schema.
 type RemoteSchema = plugimpl.RemoteSchema

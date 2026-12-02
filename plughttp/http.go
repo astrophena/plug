@@ -40,13 +40,13 @@ type statusResponse interface {
 }
 
 // Binding maps a Plug method to an HTTP method and path.
-type Binding = plug.HTTPBindingInfo
+type Binding = plug.HTTPBinding
 
 // Route serves an HTTP binding.
 type Route struct {
 	server  *plug.Server
 	binding Binding
-	method  plug.MethodInfo
+	method  plug.Method
 	handler func(http.ResponseWriter, *http.Request, int64)
 }
 
@@ -55,11 +55,11 @@ type Route struct {
 // It is required when the method has fields.
 func NewRoute[Request, Response any](
 	server *plug.Server,
-	method plugimpl.Method[Request, Response],
+	method plugimpl.RPC[Request, Response],
 	binding Binding,
 	decode func(map[string]jsontext.Value, *Request) error,
 ) Route {
-	info := method.Info()
+	info := method.Method()
 	if len(info.Fields) > 0 && decode == nil {
 		return Route{
 			server:  server,
@@ -202,7 +202,7 @@ func handleRoute(mux *http.ServeMux, pattern string, handler http.HandlerFunc) (
 	return nil
 }
 
-func readFields(r *http.Request, schema *plug.Schema, method plug.MethodInfo, binding Binding, maxBody int64) (map[string]jsontext.Value, error) {
+func readFields(r *http.Request, schema *plug.Schema, method plug.Method, binding Binding, maxBody int64) (map[string]jsontext.Value, error) {
 	if len(method.Fields) == 0 && r.URL.RawQuery == "" && (binding.Verb == http.MethodGet || binding.Verb == http.MethodDelete) {
 		return nil, nil
 	}
@@ -298,7 +298,7 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 		return nil
 	}
 
-	var typ *plug.TypeInfo
+	var typ *plug.Type
 	for i := range schema.Types {
 		if schema.Types[i].Name == expr.Name {
 			typ = &schema.Types[i]
@@ -337,14 +337,14 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 		return fmt.Errorf("unknown %s constructor %q", typ.Name, constructorName)
 	}
 
-	var fields []plug.FieldInfo
+	var fields []plug.Field
 	if len(typ.Constructors) == 1 {
 		fields = typ.Constructors[0].Fields
 	}
 	return validateJSONFields(schema, fields, values, false)
 }
 
-func validateJSONFields(schema *plug.Schema, fields []plug.FieldInfo, values map[string]jsontext.Value, sum bool) error {
+func validateJSONFields(schema *plug.Schema, fields []plug.Field, values map[string]jsontext.Value, sum bool) error {
 	known := make(map[string]bool, len(fields)+1)
 	if sum {
 		known["type"] = true
@@ -448,7 +448,7 @@ func scalarJSON(schema *plug.Schema, expr plug.TypeExpr, value string) (jsontext
 
 func writeMethodError[Request, Response any](
 	w http.ResponseWriter,
-	method plugimpl.Method[Request, Response],
+	method plugimpl.RPC[Request, Response],
 	err error,
 ) {
 	if match := method.Errors().Match; match != nil {

@@ -79,7 +79,7 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 				ctor: ctor.Name,
 			}
 			for _, f := range r.fields {
-				if !slices.ContainsFunc(ctor.Fields, func(want plug.FieldInfo) bool {
+				if !slices.ContainsFunc(ctor.Fields, func(want plug.Field) bool {
 					return f.name == want.Name
 				}) {
 					return value{}, fmt.Errorf("%s: unknown field %q", t.Name, f.name)
@@ -156,7 +156,7 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 	return v, nil
 }
 
-func (s *session) coerceFields(fields []plug.FieldInfo, args []value) (*record, error) {
+func (s *session) coerceFields(fields []plug.Field, args []value) (*record, error) {
 	r := &record{}
 	for i, f := range fields {
 		v, err := s.coerce(args[i], f.Type)
@@ -347,7 +347,7 @@ func scalarCodec(name string) plugimpl.Codec[value] {
 	}
 }
 
-func (s *session) fieldsCodec(fields []plug.FieldInfo) plugimpl.Codec[value] {
+func (s *session) fieldsCodec(fields []plug.Field) plugimpl.Codec[value] {
 	codecs := make([]plugimpl.Codec[value], len(fields))
 	for i, f := range fields {
 		codecs[i] = s.codec(f.Type)

@@ -282,16 +282,16 @@ var Schema = plug.Schema{
 	Family:      plugimpl.FamilyFingerprint("fields", 1),
 	Fingerprint: [32]byte{0x99, 0xb5, 0x0c, 0xf3, 0x3e, 0xa8, 0x80, 0x99, 0x79, 0x83, 0x79, 0x63, 0x22, 0x8b, 0xf7, 0xdb, 0xdb, 0x6f, 0xe0, 0x3d, 0x6a, 0x5e, 0x34, 0xda, 0x3e, 0x3a, 0x83, 0x18, 0x66, 0x4a, 0xa3, 0x34},
 	Source:      "package fields version 1\n\ntype Choice\n\none label: string = Choice\n\ntwo = Choice\n\ntype Problem\n\nfailed = Problem\n\nmissing code: u32 = Problem httpStatus 404\n\nfields.echo id: u32 data: list<list<Choice>>? -> void\n  throws Problem\n  public\n  http POST \"/echo/{id}\"\n",
-	Permissions: []plug.PermissionInfo{},
-	Types: []plug.TypeInfo{
+	Permissions: []plug.Permission{},
+	Types: []plug.Type{
 		{
 			Name: "Choice",
 			Kind: plug.TypeSum,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name: "one",
 					ID:   0x70d21489,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name: "label",
 							Type: plugimpl.PrimitiveType("string"),
@@ -308,7 +308,7 @@ var Schema = plug.Schema{
 			Name:  "Problem",
 			Kind:  plug.TypeSum,
 			Error: true,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name: "failed",
 					ID:   0x33027d1f,
@@ -317,7 +317,7 @@ var Schema = plug.Schema{
 					Name:       "missing",
 					ID:         0x3d5763a1,
 					HTTPStatus: 404,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name: "code",
 							Type: plugimpl.PrimitiveType("u32"),
@@ -327,11 +327,11 @@ var Schema = plug.Schema{
 			},
 		},
 	},
-	Methods: []plug.MethodInfo{
+	Methods: []plug.Method{
 		{
 			Name: "fields.echo",
 			ID:   0xce208bd7,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name: "id",
 					Type: plugimpl.PrimitiveType("u32"),
@@ -344,7 +344,7 @@ var Schema = plug.Schema{
 			Response: plugimpl.PrimitiveType("void"),
 			Error:    "Problem",
 			Public:   true,
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "POST",
 					Path: "/echo/{id}",
@@ -512,7 +512,7 @@ var codecEchoRequest = plugimpl.Codec[EchoRequest]{
 	},
 }
 
-var methodEcho = plugimpl.NewMethod(
+var methodEcho = plugimpl.NewRPC(
 	&Schema,
 	methodIDEcho,
 	codecEchoRequest,
@@ -528,12 +528,15 @@ type Handlers struct {
 
 // RegisterHandlers registers every handler with server atomically. All fields must be non-nil.
 func RegisterHandlers(server *plug.Server, h Handlers) error {
-	batch := make([]plugimpl.Registration, 0, 1)
-	if err := plugimpl.AppendHandlerVoid(&batch, methodEcho, h.Echo, "Echo"); err != nil {
-		return err
+	var handleEcho func(context.Context, EchoRequest) (plugimpl.Void, error)
+	if h.Echo != nil {
+		handleEcho = func(ctx context.Context, req EchoRequest) (plugimpl.Void, error) {
+			return plugimpl.Void{}, h.Echo(ctx, req)
+		}
 	}
-
-	return server.RegisterHandlers(batch)
+	return server.RegisterHandlers(
+		plugimpl.NewHandler(methodEcho, handleEcho, "Echo"),
+	)
 }
 
 // Client is the typed fields client.

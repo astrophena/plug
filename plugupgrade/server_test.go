@@ -148,12 +148,12 @@ func testSchema() *plug.Schema {
 		Major:   1,
 		Family:  plugimpl.FamilyFingerprint("upgrade", 1),
 		Source:  "package upgrade version 1\nupgrade.echo message: string -> string public\n",
-		Methods: []plug.MethodInfo{
+		Methods: []plug.Method{
 			{
 				ID:     1,
 				Name:   "upgrade.echo",
 				Public: true,
-				Fields: []plug.FieldInfo{
+				Fields: []plug.Field{
 					{
 						Name: "message",
 						Type: plugimpl.PrimitiveType("string"),
@@ -165,8 +165,8 @@ func testSchema() *plug.Schema {
 	}
 }
 
-func echoMethod(sch *plug.Schema) plugimpl.Method[string, string] {
-	return plugimpl.NewMethod(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
+func echoMethod(sch *plug.Schema) plugimpl.RPC[string, string] {
+	return plugimpl.NewRPC(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
 }
 
 func service(t *testing.T) *plug.Server {
@@ -188,11 +188,7 @@ func service(t *testing.T) *plug.Server {
 
 func registerEcho(t *testing.T, s *plug.Server) {
 	t.Helper()
-	var regs []plugimpl.Registration
-	if err := plugimpl.AppendHandler(&regs, echoMethod(s.Schema()), func(_ context.Context, v string) (string, error) { return v, nil }, "Echo"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(regs); err != nil {
+	if err := s.RegisterHandlers(plugimpl.NewHandler(echoMethod(s.Schema()), func(_ context.Context, v string) (string, error) { return v, nil }, "Echo")); err != nil {
 		t.Fatal(err)
 	}
 }

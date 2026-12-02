@@ -26,14 +26,14 @@ func RuntimeSchema(s *Schema) plug.Schema {
 	)
 
 	for _, p := range v.permissions {
-		out.Permissions = append(out.Permissions, plug.PermissionInfo{
+		out.Permissions = append(out.Permissions, plug.Permission{
 			Name:          p.name,
 			Documentation: p.documentation,
 		})
 	}
 
 	for _, c := range v.categories {
-		out.Categories = append(out.Categories, plug.CategoryInfo{
+		out.Categories = append(out.Categories, plug.Category{
 			Name:          c.name,
 			Documentation: c.documentation,
 			Types:         c.types,
@@ -42,7 +42,7 @@ func RuntimeSchema(s *Schema) plug.Schema {
 	}
 
 	for _, value := range v.newtypes {
-		out.Types = append(out.Types, plug.TypeInfo{
+		out.Types = append(out.Types, plug.Type{
 			Name:          value.name,
 			Documentation: value.documentation,
 			Kind:          plug.TypeNewtype,
@@ -59,7 +59,7 @@ func RuntimeSchema(s *Schema) plug.Schema {
 		if len(constructors) > 1 {
 			kind = plug.TypeSum
 		}
-		typ := plug.TypeInfo{
+		typ := plug.Type{
 			Name:  name,
 			Kind:  kind,
 			Error: errorTypes[name],
@@ -71,7 +71,7 @@ func RuntimeSchema(s *Schema) plug.Schema {
 			typ.Documentation = dt.documentation
 		}
 		for _, c := range constructors {
-			typ.Constructors = append(typ.Constructors, plug.ConstructorInfo{
+			typ.Constructors = append(typ.Constructors, plug.Constructor{
 				Name:          c.name,
 				Documentation: c.documentation,
 				ID:            c.id,
@@ -83,7 +83,7 @@ func RuntimeSchema(s *Schema) plug.Schema {
 	}
 
 	for _, m := range v.methods {
-		info := plug.MethodInfo{
+		info := plug.Method{
 			Name:          m.name,
 			Documentation: m.documentation,
 			ID:            m.id,
@@ -96,7 +96,7 @@ func RuntimeSchema(s *Schema) plug.Schema {
 			info.Error = m.errorType.name
 		}
 		for _, binding := range m.http {
-			info.HTTP = append(info.HTTP, plug.HTTPBindingInfo{
+			info.HTTP = append(info.HTTP, plug.HTTPBinding{
 				Verb: binding.verb,
 				Path: binding.path,
 			})
@@ -106,13 +106,13 @@ func RuntimeSchema(s *Schema) plug.Schema {
 	return out
 }
 
-func runtimeFields(fields []field) []plug.FieldInfo {
+func runtimeFields(fields []field) []plug.Field {
 	if len(fields) == 0 {
 		return nil
 	}
-	out := make([]plug.FieldInfo, 0, len(fields))
+	out := make([]plug.Field, 0, len(fields))
 	for _, f := range fields {
-		out = append(out, plug.FieldInfo{
+		out = append(out, plug.Field{
 			Name:          f.name,
 			Documentation: f.documentation,
 			Type:          runtimeTypeExpr(f.typ),

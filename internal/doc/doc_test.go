@@ -21,12 +21,12 @@ var update = flag.Bool("update", false, "update documentation golden files")
 func TestDocumentation(t *testing.T) {
 	var s plug.Schema
 	for _, name := range []string{"User", "value"} {
-		s.Types = append(s.Types, plug.TypeInfo{
+		s.Types = append(s.Types, plug.Type{
 			Name: name,
 		})
 	}
 	for _, name := range []string{"users.get", "users.Get", "Users.get", "Users.Get"} {
-		s.Methods = append(s.Methods, plug.MethodInfo{
+		s.Methods = append(s.Methods, plug.Method{
 			Name: name,
 		})
 	}

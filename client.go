@@ -341,7 +341,7 @@ func (c *Client) shutdown(reason error) error {
 // and requests cancellation on the server.
 func (c *Client) Call[Request, Response any](
 	ctx context.Context,
-	method plugimpl.Method[Request, Response],
+	method plugimpl.RPC[Request, Response],
 	req Request,
 ) (Response, error) {
 	var zero Response
@@ -359,7 +359,7 @@ func (c *Client) Call[Request, Response any](
 	maxList := c.limits.MaxListElements
 	enc, err := plugimpl.EncodePooled(method.Request(), req, maxList)
 	if err != nil {
-		return zero, fmt.Errorf("plug: encode request for %s: %w", method.Info().Name, err)
+		return zero, fmt.Errorf("plug: encode request for %s: %w", method.Method().Name, err)
 	}
 
 	result, err := c.call(ctx, method.ID(), enc)
@@ -375,7 +375,7 @@ func (c *Client) Call[Request, Response any](
 }
 
 func decodeMethodResult[Request, Response any](
-	method plugimpl.Method[Request, Response],
+	method plugimpl.RPC[Request, Response],
 	result frame,
 	limits Limits,
 ) (Response, error, bool) {
@@ -383,16 +383,16 @@ func decodeMethodResult[Request, Response any](
 	if result.kind == frameResponse {
 		decoded, err := plugimpl.Decode(method.Response(), result.payload, limits.MaxListElements, limits.MaxDecodeBytes)
 		if err != nil {
-			return zero, fmt.Errorf("plug: decode response for %s: %w", method.Info().Name, err), true
+			return zero, fmt.Errorf("plug: decode response for %s: %w", method.Method().Name, err), true
 		}
 		return decoded, nil, false
 	}
-	err, protocolError := decodeResultError(method.Info(), method.Errors(), result, limits, "response")
+	err, protocolError := decodeResultError(method.Method(), method.Errors(), result, limits, "response")
 	return zero, err, protocolError
 }
 
 func decodeResultError(
-	method MethodInfo,
+	method Method,
 	errorsCodec plugimpl.ErrorCodec,
 	result frame,
 	limits Limits,

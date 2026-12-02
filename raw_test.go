@@ -69,19 +69,15 @@ func TestRawReuse(t *testing.T) {
 		var (
 			sch, m = rawMethod()
 			s      = newServer(t, sch, ServerOptions{})
-			ping   = plugimpl.NewMethod(sch, 2, plugimpl.VoidCodec, plugimpl.VoidCodec, plugimpl.ErrorCodec{})
-			regs   []plugimpl.Registration
+			ping   = plugimpl.NewRPC(sch, 2, plugimpl.VoidCodec, plugimpl.VoidCodec, plugimpl.ErrorCodec{})
 		)
-		if err := plugimpl.AppendHandler(&regs, ping, func(context.Context, plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, nil }, "Ping"); err != nil {
-			t.Fatal(err)
-		}
-		if err := plugimpl.AppendRawHandler(&regs, m, func(context.Context, string, *RawStream) error {
-			t.Error("raw handler ran on a reused connection")
-			return nil
-		}, "Echo"); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.RegisterHandlers(regs); err != nil {
+		if err := s.RegisterHandlers(
+			plugimpl.NewHandler(ping, func(context.Context, plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, nil }, "Ping"),
+			plugimpl.NewRawHandler(m, func(context.Context, string, *RawStream) error {
+				t.Error("raw handler ran on a reused connection")
+				return nil
+			}, "Echo"),
+		); err != nil {
 			t.Fatal(err)
 		}
 		var (
@@ -141,15 +137,15 @@ func TestRawCancellation(t *testing.T) {
 		}
 	})
 }
-func rawMethod() (*Schema, plugimpl.RawMethod[string]) {
+func rawMethod() (*Schema, plugimpl.RawRPC[string]) {
 	sch := echoSchema("string")
 	sch.Source = "package test version 1\ntest.echo value: string -> raw public\ntest.ping -> void public\n"
 	sch.Methods[0].Response = plugimpl.PrimitiveType("raw")
-	sch.Methods = append(sch.Methods, MethodInfo{
+	sch.Methods = append(sch.Methods, Method{
 		ID:       2,
 		Name:     "test.ping",
 		Public:   true,
 		Response: plugimpl.PrimitiveType("void"),
 	})
-	return sch, plugimpl.NewRawMethod(sch, 1, plugimpl.StringCodec, plugimpl.ErrorCodec{})
+	return sch, plugimpl.NewRawRPC(sch, 1, plugimpl.StringCodec, plugimpl.ErrorCodec{})
 }

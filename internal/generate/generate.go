@@ -19,25 +19,25 @@ import (
 
 type model struct {
 	schema            plug.Schema
-	types             map[string]plug.TypeInfo
+	types             map[string]plug.Type
 	groupNames        []string
 	constructors      []constructor
 	errorConstructors []constructor
-	methods           []plug.MethodInfo
-	newtypes          []plug.TypeInfo
+	methods           []plug.Method
+	newtypes          []plug.Type
 	httpMethods       []httpMethod
 	hasHTTP           bool
 }
 
 type constructor struct {
-	plug.ConstructorInfo
+	plug.Constructor
 	result string
 }
 
 func newModel(s plug.Schema) model {
 	m := model{
 		schema:  s,
-		types:   make(map[string]plug.TypeInfo, len(s.Types)),
+		types:   make(map[string]plug.Type, len(s.Types)),
 		methods: s.Methods,
 	}
 	for _, typ := range s.Types {
@@ -81,19 +81,19 @@ func (m *model) useHTTPMethods() {
 }
 
 type httpMethod struct {
-	method      plug.MethodInfo
-	binding     plug.HTTPBindingInfo
-	pathFields  []plug.FieldInfo
-	queryFields []plug.FieldInfo
-	bodyFields  []plug.FieldInfo
+	method      plug.Method
+	binding     plug.HTTPBinding
+	pathFields  []plug.Field
+	queryFields []plug.Field
+	bodyFields  []plug.Field
 }
 
-func analyzeHTTPMethod(m plug.MethodInfo) httpMethod {
+func analyzeHTTPMethod(m plug.Method) httpMethod {
 	var (
 		binding   = m.HTTP[0]
 		params    = extractPathParams(binding.Path)
 		pathNames = make(map[string]bool, len(params))
-		fields    = make(map[string]plug.FieldInfo, len(m.Fields))
+		fields    = make(map[string]plug.Field, len(m.Fields))
 		result    = httpMethod{
 			method:  m,
 			binding: binding,

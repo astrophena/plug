@@ -296,13 +296,13 @@ var Schema = plug.Schema{
 	Documentation: "greeter describes a small service used to demonstrate and test Plug.\n\nRetrieve a [User] with [greeter.getUser], or enumerate users with\n[greeter.listUsers].",
 	Fingerprint:   [32]byte{0xf9, 0xb6, 0x7c, 0x17, 0x48, 0xc6, 0x6c, 0xd1, 0x84, 0x9e, 0xae, 0xbc, 0xe6, 0x87, 0x64, 0xb6, 0xdb, 0x19, 0xd2, 0xf0, 0xb6, 0x91, 0x0c, 0xbf, 0xbf, 0x6d, 0xd3, 0x39, 0x54, 0xa9, 0x6d, 0x14},
 	Source:        "// greeter describes a small service used to demonstrate and test Plug.\n//\n// Retrieve a [User] with [greeter.getUser], or enumerate users with\n// [greeter.listUsers].\npackage greeter version 1\n\n// user.read allows callers to read greeter users.\npermission user.read\n\n// Data model groups values exchanged by the greeter API.\ncategory \"Data model\"\n\n// LookupError represents an error returned when a user lookup fails.\ntype LookupError\n\n// forbidden indicates that the caller cannot access the requested user.\nforbidden\n  // reason contains the human-readable denial reason.\n  reason: string\n= LookupError httpStatus 403\n\n// notFound indicates that the requested user does not exist.\nnotFound\n  // id contains the missing identifier.\n  id: UserID\n= LookupError httpStatus 404\n\n// Role represents an access role assigned to a user.\ntype Role\n\n// admin represents an administrative user.\nadmin\n  // level specifies the administrative level.\n  level: u32\n= Role\n\n// guest represents an unprivileged role.\nguest = Role\n\n// user represents a user known to the greeter.\nuser\n  // id contains the stable internal identifier.\n  id: UserID\n  // name contains the display name.\n  name: string\n  // labels contains searchable labels.\n  labels: list<string>\n  // role identifies the access role.\n  role: Role\n  // email contains the contact address when known.\n  email: string?\n= User\n\n// UserID represents a stable user identifier.\ntype UserID = i64\n\n// Users groups operations that read and enumerate greeter users.\ncategory \"Users\"\n\n// greeter.getUser returns the requested user.\n//\n// # Lookup\n//\n// The lookup uses a stable [UserID]:\n//\n//\tgreeter.getUser id: 1\n//\n// Possible results include:\n//\n//   - A [User] when the caller can read it.\n//   - A [LookupError] when the lookup fails.\ngreeter.getUser\n  // id identifies the user to look up.\n  //\n  // Use the [UserID] returned by [greeter.listUsers].\n  id: UserID\n-> User\n  throws LookupError\n  requires user.read\n  http GET \"/v1/users/{id}\"\n  http POST \"/v1/get-user\"\n\n// greeter.listUsers lists at most the requested number of users.\ngreeter.listUsers\n  // limit specifies the maximum number of users to return.\n  limit: u32\n-> list<User>\n  requires user.read\n  http GET \"/v1/users\"\n\n// Service groups service-level diagnostics.\ncategory \"Service\"\n\n// greeter.ping checks that the server is alive.\ngreeter.ping -> void\n  public\n  http GET \"/healthz\"\n",
-	Permissions: []plug.PermissionInfo{
+	Permissions: []plug.Permission{
 		{
 			Name:          "user.read",
 			Documentation: "user.read allows callers to read greeter users.",
 		},
 	},
-	Categories: []plug.CategoryInfo{
+	Categories: []plug.Category{
 		{
 			Name:          "Data model",
 			Documentation: "Data model groups values exchanged by the greeter API.",
@@ -319,7 +319,7 @@ var Schema = plug.Schema{
 			Methods:       []string{"greeter.ping"},
 		},
 	},
-	Types: []plug.TypeInfo{
+	Types: []plug.Type{
 		{
 			Name:          "UserID",
 			Documentation: "UserID represents a stable user identifier.",
@@ -331,13 +331,13 @@ var Schema = plug.Schema{
 			Documentation: "LookupError represents an error returned when a user lookup fails.",
 			Kind:          plug.TypeSum,
 			Error:         true,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "forbidden",
 					Documentation: "forbidden indicates that the caller cannot access the requested user.",
 					ID:            0xb2b01dc9,
 					HTTPStatus:    403,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "reason",
 							Documentation: "reason contains the human-readable denial reason.",
@@ -350,7 +350,7 @@ var Schema = plug.Schema{
 					Documentation: "notFound indicates that the requested user does not exist.",
 					ID:            0x0668b7e5,
 					HTTPStatus:    404,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "id",
 							Documentation: "id contains the missing identifier.",
@@ -364,12 +364,12 @@ var Schema = plug.Schema{
 			Name:          "Role",
 			Documentation: "Role represents an access role assigned to a user.",
 			Kind:          plug.TypeSum,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "admin",
 					Documentation: "admin represents an administrative user.",
 					ID:            0x9fcf433a,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "level",
 							Documentation: "level specifies the administrative level.",
@@ -388,12 +388,12 @@ var Schema = plug.Schema{
 			Name:          "User",
 			Documentation: "user represents a user known to the greeter.",
 			Kind:          plug.TypeRecord,
-			Constructors: []plug.ConstructorInfo{
+			Constructors: []plug.Constructor{
 				{
 					Name:          "user",
 					Documentation: "user represents a user known to the greeter.",
 					ID:            0x35e23168,
-					Fields: []plug.FieldInfo{
+					Fields: []plug.Field{
 						{
 							Name:          "id",
 							Documentation: "id contains the stable internal identifier.",
@@ -424,12 +424,12 @@ var Schema = plug.Schema{
 			},
 		},
 	},
-	Methods: []plug.MethodInfo{
+	Methods: []plug.Method{
 		{
 			Name:          "greeter.getUser",
 			Documentation: "greeter.getUser returns the requested user.\n\n# Lookup\n\nThe lookup uses a stable [UserID]:\n\n\tgreeter.getUser id: 1\n\nPossible results include:\n\n  - A [User] when the caller can read it.\n  - A [LookupError] when the lookup fails.",
 			ID:            0xaef1a18f,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "id",
 					Documentation: "id identifies the user to look up.\n\nUse the [UserID] returned by [greeter.listUsers].",
@@ -439,7 +439,7 @@ var Schema = plug.Schema{
 			Response:   plugimpl.NamedType("User"),
 			Error:      "LookupError",
 			Permission: "user.read",
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "GET",
 					Path: "/v1/users/{id}",
@@ -454,7 +454,7 @@ var Schema = plug.Schema{
 			Name:          "greeter.listUsers",
 			Documentation: "greeter.listUsers lists at most the requested number of users.",
 			ID:            0x4528c24b,
-			Fields: []plug.FieldInfo{
+			Fields: []plug.Field{
 				{
 					Name:          "limit",
 					Documentation: "limit specifies the maximum number of users to return.",
@@ -463,7 +463,7 @@ var Schema = plug.Schema{
 			},
 			Response:   plugimpl.ListType(plugimpl.NamedType("User")),
 			Permission: "user.read",
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "GET",
 					Path: "/v1/users",
@@ -476,7 +476,7 @@ var Schema = plug.Schema{
 			ID:            0xd28fc86c,
 			Response:      plugimpl.PrimitiveType("void"),
 			Public:        true,
-			HTTP: []plug.HTTPBindingInfo{
+			HTTP: []plug.HTTPBinding{
 				{
 					Verb: "GET",
 					Path: "/healthz",
@@ -686,7 +686,7 @@ var codecListUsersRequest = plugimpl.Codec[ListUsersRequest]{
 	},
 }
 
-var methodGetUser = plugimpl.NewMethod(
+var methodGetUser = plugimpl.NewRPC(
 	&Schema,
 	methodIDGetUser,
 	codecGetUserRequest,
@@ -694,7 +694,7 @@ var methodGetUser = plugimpl.NewMethod(
 	errorsLookupError,
 )
 
-var methodListUsers = plugimpl.NewMethod(
+var methodListUsers = plugimpl.NewRPC(
 	&Schema,
 	methodIDListUsers,
 	codecListUsersRequest,
@@ -702,7 +702,7 @@ var methodListUsers = plugimpl.NewMethod(
 	plugimpl.ErrorCodec{},
 )
 
-var methodPing = plugimpl.NewMethod(
+var methodPing = plugimpl.NewRPC(
 	&Schema,
 	methodIDPing,
 	plugimpl.VoidCodec,
@@ -722,18 +722,15 @@ type Handlers struct {
 
 // RegisterHandlers registers every handler with server atomically. All fields must be non-nil.
 func RegisterHandlers(server *plug.Server, h Handlers) error {
-	batch := make([]plugimpl.Registration, 0, 3)
-	if err := plugimpl.AppendHandler(&batch, methodGetUser, h.GetUser, "GetUser"); err != nil {
-		return err
+	var handlePing func(context.Context, plugimpl.Void) (plugimpl.Void, error)
+	if h.Ping != nil {
+		handlePing = func(ctx context.Context, _ plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, h.Ping(ctx) }
 	}
-	if err := plugimpl.AppendHandler(&batch, methodListUsers, h.ListUsers, "ListUsers"); err != nil {
-		return err
-	}
-	if err := plugimpl.AppendHandlerNoReqVoid(&batch, methodPing, h.Ping, "Ping"); err != nil {
-		return err
-	}
-
-	return server.RegisterHandlers(batch)
+	return server.RegisterHandlers(
+		plugimpl.NewHandler(methodGetUser, h.GetUser, "GetUser"),
+		plugimpl.NewHandler(methodListUsers, h.ListUsers, "ListUsers"),
+		plugimpl.NewHandler(methodPing, handlePing, "Ping"),
+	)
 }
 
 // Client is the typed greeter client.

@@ -17,7 +17,7 @@ import (
 )
 
 type httpExample struct {
-	Binding               plug.HTTPBindingInfo
+	Binding               plug.HTTPBinding
 	URL                   string
 	Body                  string
 	Curl                  string
@@ -28,7 +28,7 @@ type httpExample struct {
 }
 
 type httpField struct {
-	plug.FieldInfo
+	plug.Field
 	Location       string
 	Representation string
 }
@@ -63,13 +63,13 @@ func (o jsonObject) MarshalJSON() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (b *browser) httpExamples(method plug.MethodInfo, origin string) []httpExample {
+func (b *browser) httpExamples(method plug.Method, origin string) []httpExample {
 	result := make([]httpExample, 0, len(method.HTTP))
 	for _, binding := range method.HTTP {
 		exampleURL, pathFields := b.exampleURL(binding, method.Fields)
 		body := ""
 		if binding.Verb != http.MethodGet && binding.Verb != http.MethodDelete {
-			fields := make([]plug.FieldInfo, 0, len(method.Fields))
+			fields := make([]plug.Field, 0, len(method.Fields))
 			for _, field := range method.Fields {
 				if !pathFields[field.Name] {
 					fields = append(fields, field)
@@ -85,7 +85,7 @@ func (b *browser) httpExamples(method plug.MethodInfo, origin string) []httpExam
 			Fields:  b.httpFields(binding, method.Fields, pathFields),
 			JSON:    b.exampleResponseJSON(method.Response),
 			Void:    method.Response.Kind == plug.TypeExprPrimitive && method.Response.Name == "void",
-			OptionalFieldsOmitted: slices.ContainsFunc(method.Fields, func(field plug.FieldInfo) bool {
+			OptionalFieldsOmitted: slices.ContainsFunc(method.Fields, func(field plug.Field) bool {
 				return field.Type.Optional && !pathFields[field.Name]
 			}),
 		})
@@ -93,11 +93,11 @@ func (b *browser) httpExamples(method plug.MethodInfo, origin string) []httpExam
 	return result
 }
 
-func (b *browser) httpFields(binding plug.HTTPBindingInfo, fields []plug.FieldInfo, pathFields map[string]bool) []httpField {
+func (b *browser) httpFields(binding plug.HTTPBinding, fields []plug.Field, pathFields map[string]bool) []httpField {
 	result := make([]httpField, 0, len(fields))
 	for _, field := range fields {
 		item := httpField{
-			FieldInfo: field,
+			Field: field,
 		}
 		switch {
 		case pathFields[field.Name]:
@@ -122,7 +122,7 @@ func (b *browser) httpFields(binding plug.HTTPBindingInfo, fields []plug.FieldIn
 	return result
 }
 
-func (b *browser) exampleURL(binding plug.HTTPBindingInfo, fields []plug.FieldInfo) (string, map[string]bool) {
+func (b *browser) exampleURL(binding plug.HTTPBinding, fields []plug.Field) (string, map[string]bool) {
 	exampleURL := binding.Path
 	pathFields := make(map[string]bool)
 	for _, field := range fields {
@@ -178,7 +178,7 @@ func (b *browser) exampleText(expr plug.TypeExpr) string {
 	}
 }
 
-func (b *browser) exampleFieldsJSON(fields []plug.FieldInfo) string {
+func (b *browser) exampleFieldsJSON(fields []plug.Field) string {
 	if len(fields) == 0 {
 		return ""
 	}
@@ -198,7 +198,7 @@ func (b *browser) exampleFieldsJSON(fields []plug.FieldInfo) string {
 	return marshalExampleJSON(value)
 }
 
-func (b *browser) exampleTypeJSON(typ plug.TypeInfo) string {
+func (b *browser) exampleTypeJSON(typ plug.Type) string {
 	return marshalExampleJSON(b.exampleValue(plug.TypeExpr{
 		Kind: plug.TypeExprNamed,
 		Name: typ.Name,

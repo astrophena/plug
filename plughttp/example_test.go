@@ -66,7 +66,7 @@ func ExampleNewBrowser() {
 func exampleServer() (*plug.Server, error) {
 	srv, err := plug.NewServer(&greeter.Schema, plug.ServerOptions{
 		Security: plug.Security{
-			Authorize: func(context.Context, plug.Principal, string, plug.MethodInfo, any) error {
+			Authorize: func(context.Context, plug.Principal, string, plug.Method, any) error {
 				return nil
 			},
 		},

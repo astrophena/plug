@@ -220,7 +220,7 @@ func TestBrowserWithoutHTTP(t *testing.T) {
 
 func TestBrowserUncategorized(t *testing.T) {
 	s := testSchema(t)
-	s.Categories = []plug.CategoryInfo{
+	s.Categories = []plug.Category{
 		{
 			Name:    "User lookup",
 			Methods: []string{"greeter.getUser"},
@@ -241,11 +241,11 @@ func TestBrowserUncategorized(t *testing.T) {
 
 func TestBrowserRejectsInvalidCategories(t *testing.T) {
 	cases := map[string]struct {
-		categories []plug.CategoryInfo
+		categories []plug.Category
 		want       string
 	}{
 		"empty": {
-			categories: []plug.CategoryInfo{
+			categories: []plug.Category{
 				{
 					Name: "Users",
 				},
@@ -253,7 +253,7 @@ func TestBrowserRejectsInvalidCategories(t *testing.T) {
 			want: "contains no types or methods",
 		},
 		"unknown method": {
-			categories: []plug.CategoryInfo{
+			categories: []plug.Category{
 				{
 					Name:    "Users",
 					Methods: []string{"greeter.missing"},
@@ -262,7 +262,7 @@ func TestBrowserRejectsInvalidCategories(t *testing.T) {
 			want: "unknown method",
 		},
 		"unknown type": {
-			categories: []plug.CategoryInfo{
+			categories: []plug.Category{
 				{
 					Name:  "Data",
 					Types: []string{"Missing"},
@@ -271,7 +271,7 @@ func TestBrowserRejectsInvalidCategories(t *testing.T) {
 			want: "unknown type",
 		},
 		"method in two categories": {
-			categories: []plug.CategoryInfo{
+			categories: []plug.Category{
 				{
 					Name:    "Users",
 					Methods: []string{"greeter.getUser"},
@@ -284,7 +284,7 @@ func TestBrowserRejectsInvalidCategories(t *testing.T) {
 			want: "appears in categories",
 		},
 		"type in two categories": {
-			categories: []plug.CategoryInfo{
+			categories: []plug.Category{
 				{
 					Name:  "Data",
 					Types: []string{"User"},

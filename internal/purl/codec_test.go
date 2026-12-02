@@ -91,7 +91,7 @@ func TestCodecs(t *testing.T) {
 func TestOptionalTail(t *testing.T) {
 	var (
 		s = newSession(nil, &greeter.Schema)
-		c = s.fieldsCodec([]plug.FieldInfo{
+		c = s.fieldsCodec([]plug.Field{
 			{
 				Name: "required",
 				Type: plugimpl.PrimitiveType("i64"),

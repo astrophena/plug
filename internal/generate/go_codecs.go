@@ -37,7 +37,7 @@ func (g *generator) writeCodecs() {
 	}
 }
 
-func (g *generator) writeNewtypeCodec(nt plug.TypeInfo) {
+func (g *generator) writeNewtypeCodec(nt plug.Type) {
 	var (
 		goName    = names.Go(nt.Name)
 		codec     = codecName(nt.Name)
@@ -55,7 +55,7 @@ func (g *generator) writeNewtypeCodec(nt plug.TypeInfo) {
 	g.line("")
 }
 
-func (g *generator) writeRequestCodec(name string, fields []plug.FieldInfo) {
+func (g *generator) writeRequestCodec(name string, fields []plug.Field) {
 	goName := names.Go(name)
 
 	g.line("var %s = plugimpl.Codec[%s]{", codecName(name), goName)
@@ -71,7 +71,7 @@ func (g *generator) writeRequestCodec(name string, fields []plug.FieldInfo) {
 	g.line("")
 }
 
-func (g *generator) writeRecordCodec(name string, c plug.ConstructorInfo) {
+func (g *generator) writeRecordCodec(name string, c plug.Constructor) {
 	goName := names.Go(name)
 
 	g.line("var %s = plugimpl.Codec[%s]{", codecName(name), goName)
@@ -90,7 +90,7 @@ func (g *generator) writeRecordCodec(name string, c plug.ConstructorInfo) {
 	g.line("")
 }
 
-func (g *generator) writeSumCodec(result string, ctors []plug.ConstructorInfo) {
+func (g *generator) writeSumCodec(result string, ctors []plug.Constructor) {
 	goName := names.Go(result)
 
 	g.line("var %s = plugimpl.Codec[%s]{", codecName(result), goName)
@@ -151,7 +151,7 @@ func (g *generator) writeSumCodec(result string, ctors []plug.ConstructorInfo) {
 	g.line("")
 }
 
-func (g *generator) writeErrorCodec(result string, ctors []plug.ConstructorInfo) {
+func (g *generator) writeErrorCodec(result string, ctors []plug.Constructor) {
 	var (
 		goName = names.Go(result)
 		codec  = errorCodecName(result)
@@ -264,7 +264,7 @@ func (g *generator) writeErrorCodec(result string, ctors []plug.ConstructorInfo)
 	g.line("")
 }
 
-func (g *generator) writeEncodeFields(indent string, fields []plug.FieldInfo) {
+func (g *generator) writeEncodeFields(indent string, fields []plug.Field) {
 	first := len(fields)
 	for i, f := range fields {
 		if f.Type.Optional {
@@ -294,7 +294,7 @@ func (g *generator) writeEncodeFields(indent string, fields []plug.FieldInfo) {
 	}
 }
 
-func (g *generator) writeDecodeFields(indent string, fields []plug.FieldInfo) {
+func (g *generator) writeDecodeFields(indent string, fields []plug.Field) {
 	for _, f := range fields {
 		g.line("%sv.%s = %s.Decode(dec)", indent, names.Go(f.Name), g.codec(f.Type))
 	}

@@ -113,7 +113,7 @@ func TestWebSocketAuth(t *testing.T) {
 		msg = strings.Repeat("hello", 32<<10)
 		sch = testSchema()
 	)
-	sch.Permissions = []plug.PermissionInfo{
+	sch.Permissions = []plug.Permission{
 		{
 			Name: "echo",
 		},
@@ -122,7 +122,7 @@ func TestWebSocketAuth(t *testing.T) {
 	sch.Methods[0].Permission = "echo"
 	srv, err := plug.NewServer(sch, plug.ServerOptions{
 		Security: plug.Security{
-			Authorize: func(_ context.Context, p plug.Principal, _ string, _ plug.MethodInfo, _ any) error {
+			Authorize: func(_ context.Context, p plug.Principal, _ string, _ plug.Method, _ any) error {
 				if p.Subject != "test" {
 					return errors.New("unexpected principal")
 				}

@@ -67,7 +67,7 @@ func (s *session) known(env *scope, x expr, depth int) value {
 	return value{}
 }
 
-func (s *session) knownFields(v value) []plug.FieldInfo {
+func (s *session) knownFields(v value) []plug.Field {
 	if v.typ == nil || v.typ.Kind != plug.TypeExprNamed {
 		return nil
 	}

@@ -119,12 +119,12 @@ func (g *goGenerator) writeJSON() {
 }
 
 func (g *goGenerator) hasHTTPFields() bool {
-	return g.native && slices.ContainsFunc(g.methods, func(m plug.MethodInfo) bool {
+	return g.native && slices.ContainsFunc(g.methods, func(m plug.Method) bool {
 		return len(m.HTTP) > 0 && len(m.Fields) > 0
 	})
 }
 
-func (g *goGenerator) writeHTTPFields(name string, fields []plug.FieldInfo) {
+func (g *goGenerator) writeHTTPFields(name string, fields []plug.Field) {
 	g.line("func decode%sHTTP(fields map[string]jsontext.Value, v *%sRequest) error {", name, name)
 	var counter int
 	for _, field := range fields {
@@ -149,13 +149,13 @@ func (g *goGenerator) hasSumFields() bool {
 	return false
 }
 
-func (g *goGenerator) fieldsContainSum(fields []plug.FieldInfo) bool {
-	return slices.ContainsFunc(fields, func(field plug.FieldInfo) bool {
+func (g *goGenerator) fieldsContainSum(fields []plug.Field) bool {
+	return slices.ContainsFunc(fields, func(field plug.Field) bool {
 		return g.typeContainsSum(field.Type)
 	})
 }
 
-func (g *goGenerator) writeJSONUnmarshal(name string, fields []plug.FieldInfo) {
+func (g *goGenerator) writeJSONUnmarshal(name string, fields []plug.Field) {
 	if !g.fieldsContainSum(fields) {
 		return
 	}

@@ -98,7 +98,7 @@ func (s *RawStream) isAccepted() bool {
 
 // OpenRaw calls method on conn and takes ownership of it.
 // It closes conn on error or when ctx is canceled.
-func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.RawMethod[Request], req Request, opts ClientOptions) (raw RawConn, err error) {
+func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.RawRPC[Request], req Request, opts ClientOptions) (raw RawConn, err error) {
 	if conn == nil {
 		return nil, fmt.Errorf("plug: connection is nil")
 	}
@@ -122,7 +122,7 @@ func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.Ra
 
 	payload, err := plugimpl.Encode(method.Request(), req, limits.MaxListElements)
 	if err != nil {
-		return nil, fmt.Errorf("plug: encode request for %s: %w", method.Info().Name, err)
+		return nil, fmt.Errorf("plug: encode request for %s: %w", method.Method().Name, err)
 	}
 
 	r := bufio.NewReaderSize(conn, 32*1024)
@@ -149,6 +149,6 @@ func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.Ra
 		return newRawConn(ctx, conn, r), nil
 	}
 
-	responseErr, _ := decodeResultError(method.Info(), method.Errors(), resp, limits, "raw response")
+	responseErr, _ := decodeResultError(method.Method(), method.Errors(), resp, limits, "raw response")
 	return nil, responseErr
 }

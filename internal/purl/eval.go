@@ -22,7 +22,7 @@ type session struct {
 	client *plug.Client
 	dial   func(context.Context) (net.Conn, error)
 	schema *plug.Schema
-	types  map[string]*plug.TypeInfo
+	types  map[string]*plug.Type
 	env    *scope
 	depth  int
 	names  map[string]*binding // Lookups in the current top-level scope only.
@@ -45,9 +45,9 @@ type function struct {
 	name     string
 	params   []string
 	doc      string
-	fields   []plug.FieldInfo // Schema parameters: named arguments and optional defaults.
+	fields   []plug.Field // Schema parameters: named arguments and optional defaults.
 	response *plug.TypeExpr
-	method   *plug.MethodInfo
+	method   *plug.Method
 	invoke   func(context.Context, []value) (value, error)
 	closure  *closure
 }
@@ -99,7 +99,7 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 	s := &session{
 		client: client,
 		schema: schema,
-		types:  make(map[string]*plug.TypeInfo),
+		types:  make(map[string]*plug.Type),
 		env: &scope{
 			bindings: make(map[string]*binding),
 		},
@@ -541,8 +541,8 @@ func (s *session) callArgs(ctx context.Context, env *scope, call callExpr, first
 	return fn, args, nil
 }
 
-func (s *session) method(info plug.MethodInfo) *function {
-	var method *plugimpl.Method[value, value]
+func (s *session) method(info plug.Method) *function {
+	var method *plugimpl.RPC[value, value]
 	fn := &function{
 		name:     info.Name,
 		method:   &info,
@@ -568,7 +568,7 @@ func (s *session) method(info plug.MethodInfo) *function {
 		}
 
 		if method == nil {
-			m := plugimpl.NewMethod(s.schema, info.ID, s.fieldsCodec(info.Fields), s.codec(info.Response), s.errorCodec(info.Error))
+			m := plugimpl.NewRPC(s.schema, info.ID, s.fieldsCodec(info.Fields), s.codec(info.Response), s.errorCodec(info.Error))
 			method = &m
 		}
 		return s.client.Call(ctx, *method, value{

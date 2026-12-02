@@ -72,7 +72,7 @@ func TestEncodeError(t *testing.T) {
 		Major:   1,
 		Family:  plugimpl.FamilyFingerprint("buffered", 1),
 		Source:  "package buffered version 1\n",
-		Methods: []plug.MethodInfo{
+		Methods: []plug.Method{
 			{
 				ID:       1,
 				Name:     "buffered.value",
@@ -86,15 +86,9 @@ func TestEncodeError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := plugimpl.NewMethod(sch, 1, plugimpl.VoidCodec, plugimpl.Codec[jsonValue]{}, plugimpl.ErrorCodec{})
-	var (
-		value jsonValue
-		batch []plugimpl.Registration
-	)
-	if err := plugimpl.AppendHandler(&batch, m, func(context.Context, plugimpl.Void) (jsonValue, error) { return value, nil }, "Value"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(batch); err != nil {
+	m := plugimpl.NewRPC(sch, 1, plugimpl.VoidCodec, plugimpl.Codec[jsonValue]{}, plugimpl.ErrorCodec{})
+	var value jsonValue
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(context.Context, plugimpl.Void) (jsonValue, error) { return value, nil }, "Value")); err != nil {
 		t.Fatal(err)
 	}
 	h, err := New(s, []Route{NewRoute(s, m, binding, nil)}, Options{})
@@ -135,17 +129,17 @@ func TestEncodeError(t *testing.T) {
 
 func TestJSONSum(t *testing.T) {
 	sch := &plug.Schema{
-		Types: []plug.TypeInfo{
+		Types: []plug.Type{
 			{
 				Name: "Role",
 				Kind: plug.TypeSum,
-				Constructors: []plug.ConstructorInfo{
+				Constructors: []plug.Constructor{
 					{
 						Name: "guest",
 					},
 					{
 						Name: "admin",
-						Fields: []plug.FieldInfo{
+						Fields: []plug.Field{
 							{
 								Name: "level",
 								Type: plugimpl.PrimitiveType("u32"),
@@ -225,8 +219,8 @@ func TestErrorDetails(t *testing.T) {
 
 func TestPathValues(t *testing.T) {
 	sch := &plug.Schema{}
-	m := plug.MethodInfo{
-		Fields: []plug.FieldInfo{
+	m := plug.Method{
+		Fields: []plug.Field{
 			{
 				Name: "repository",
 				Type: plugimpl.PrimitiveType("string"),
@@ -338,7 +332,7 @@ func routeServer(t *testing.T, paths []string, h func(context.Context) error) (*
 		Major:   1,
 		Family:  plugimpl.FamilyFingerprint("test", 1),
 		Source:  "package test version 1\ntest.call -> void public\n",
-		Methods: []plug.MethodInfo{
+		Methods: []plug.Method{
 			{
 				ID:       1,
 				Name:     "test.call",
@@ -360,14 +354,8 @@ func routeServer(t *testing.T, paths []string, h func(context.Context) error) (*
 	if h == nil {
 		h = func(context.Context) error { return nil }
 	}
-	var (
-		m    = plugimpl.NewMethod(sch, 1, plugimpl.VoidCodec, plugimpl.VoidCodec, plugimpl.ErrorCodec{})
-		regs []plugimpl.Registration
-	)
-	if err := plugimpl.AppendHandlerNoReqVoid(&regs, m, h, "Call"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RegisterHandlers(regs); err != nil {
+	m := plugimpl.NewRPC(sch, 1, plugimpl.VoidCodec, plugimpl.VoidCodec, plugimpl.ErrorCodec{})
+	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(ctx context.Context, _ plugimpl.Void) (plugimpl.Void, error) { return plugimpl.Void{}, h(ctx) }, "Call")); err != nil {
 		t.Fatal(err)
 	}
 	var routes []Route

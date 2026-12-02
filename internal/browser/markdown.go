@@ -108,7 +108,7 @@ func (b *browser) markdown(origin string) string {
 }
 
 func (b *browser) markdownMethod(sb *strings.Builder, method method, origin string) {
-	info := method.MethodInfo
+	info := method.Method
 	fmt.Fprintf(sb, "<a id=\"method-%s\"></a>\n\n", info.Name)
 	fmt.Fprintf(sb, "### `%s`\n\n", info.Name)
 	if info.Documentation != "" {
@@ -168,7 +168,7 @@ func (b *browser) markdownMethod(sb *strings.Builder, method method, origin stri
 }
 
 func (b *browser) markdownType(sb *strings.Builder, typ typeDoc) {
-	info := typ.TypeInfo
+	info := typ.Type
 	fmt.Fprintf(sb, "<a id=\"type-%s\"></a>\n\n", info.Name)
 	fmt.Fprintf(sb, "### `%s` (%s)\n\n", info.Name, typeKind(info))
 	if info.Documentation != "" {
@@ -212,7 +212,7 @@ func (b *browser) markdownType(sb *strings.Builder, typ typeDoc) {
 	}
 }
 
-func (b *browser) markdownFields(sb *strings.Builder, fields []plug.FieldInfo) {
+func (b *browser) markdownFields(sb *strings.Builder, fields []plug.Field) {
 	for _, field := range fields {
 		fmt.Fprintf(sb, "- `%s`: `%s`", field.Name, typeSyntax(field.Type))
 		if field.Type.Optional {

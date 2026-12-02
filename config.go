@@ -88,7 +88,7 @@ func (s ErrorStage) String() string {
 // ErrorEvent describes a runtime error.
 type ErrorEvent struct {
 	Stage     ErrorStage
-	Method    MethodInfo
+	Method    Method
 	Principal Principal
 	Err       error
 }
@@ -153,7 +153,7 @@ func (o CallOutcome) String() string {
 
 // CallEvent describes a completed method call.
 type CallEvent struct {
-	Method    MethodInfo
+	Method    Method
 	Principal Principal
 	// HasPrincipal reports whether the caller was authenticated.
 	HasPrincipal bool

@@ -20,7 +20,7 @@ import (
 // Derive ctx from [Server.Context] for shutdown cancellation.
 func (s *Server) Invoke[Request, Response any](
 	ctx context.Context,
-	method plugimpl.Method[Request, Response],
+	method plugimpl.RPC[Request, Response],
 	req Request,
 ) (Response, error) {
 	var zero Response

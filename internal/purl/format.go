@@ -156,7 +156,7 @@ func highlightValue(v value, text string) string {
 	return highlight(text)
 }
 
-func methodHelp(method plug.MethodInfo) string {
+func methodHelp(method plug.Method) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "    %s\n", method.Name)
 	for _, f := range method.Fields {

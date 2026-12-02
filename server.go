@@ -44,7 +44,7 @@ type Server struct {
 }
 
 type handlerEntry struct {
-	info      MethodInfo
+	info      Method
 	invoke    func(context.Context, []byte) callResult
 	invokeRaw func(context.Context, []byte, *RawStream) callResult
 	typed     any
@@ -170,9 +170,9 @@ func (s *Server) addActiveCall() error {
 	return nil
 }
 
-// RegisterHandlers validates and registers a batch atomically.
+// RegisterHandlers validates and registers handlers atomically.
 // Registration closes after a successful [Server.Seal].
-func (s *Server) RegisterHandlers(registrations []plugimpl.Registration) error {
+func (s *Server) RegisterHandlers(handlers ...plugimpl.Handler) error {
 	if s == nil {
 		return fmt.Errorf("plug: server is nil")
 	}
@@ -184,64 +184,70 @@ func (s *Server) RegisterHandlers(registrations []plugimpl.Registration) error {
 		return fmt.Errorf("plug: cannot register handlers after serving started")
 	}
 
-	batch := make(map[uint32]handlerEntry, len(registrations))
-	for _, reg := range registrations {
-		if err := plugimpl.ValidateMethod(reg.Schema, s.schema, reg.ID, reg.Raw); err != nil {
+	staged := make(map[uint32]handlerEntry, len(handlers))
+	for _, h := range handlers {
+		if err := plugimpl.ValidateMethod(h.Schema, s.schema, h.ID, h.Raw); err != nil {
 			return err
 		}
-		info, _ := plugimpl.LookupMethod(s.schema, reg.ID)
-		if reg.Decode == nil {
-			return fmt.Errorf("plug: request decoder for method %s (0x%08x) is nil", info.Name, reg.ID)
+		info, _ := plugimpl.LookupMethod(s.schema, h.ID)
+		if h.Decode == nil {
+			return fmt.Errorf("plug: request decoder for method %s (0x%08x) is nil", info.Name, h.ID)
 		}
-		if reg.Raw {
-			if reg.HandleRaw == nil {
-				return fmt.Errorf("plug: raw handler for method %s (0x%08x) is nil", info.Name, reg.ID)
+		if h.Raw {
+			if h.HandleRaw == nil {
+				if h.Field != "" {
+					return fmt.Errorf("plug: handler for method %s (%s) is nil", info.Name, h.Field)
+				}
+				return fmt.Errorf("plug: raw handler for method %s (0x%08x) is nil", info.Name, h.ID)
 			}
-			if reg.Handle != nil || reg.Encode != nil || reg.Typed != nil {
-				return fmt.Errorf("plug: raw method %s (0x%08x) has framed callbacks", info.Name, reg.ID)
+			if h.Handle != nil || h.Encode != nil || h.Typed != nil {
+				return fmt.Errorf("plug: raw method %s (0x%08x) has framed callbacks", info.Name, h.ID)
 			}
 		} else {
-			if reg.Typed == nil {
-				return fmt.Errorf("plug: typed handler for method %s (0x%08x) is nil", info.Name, reg.ID)
+			if h.Handle == nil || h.Typed == nil {
+				if h.Field != "" {
+					return fmt.Errorf("plug: handler for method %s (%s) is nil", info.Name, h.Field)
+				}
+				if h.Typed == nil {
+					return fmt.Errorf("plug: typed handler for method %s (0x%08x) is nil", info.Name, h.ID)
+				}
+				return fmt.Errorf("plug: handler for method %s (0x%08x) is nil", info.Name, h.ID)
 			}
-			if reg.Handle == nil {
-				return fmt.Errorf("plug: handler for method %s (0x%08x) is nil", info.Name, reg.ID)
+			if h.Encode == nil {
+				return fmt.Errorf("plug: response encoder for method %s (0x%08x) is nil", info.Name, h.ID)
 			}
-			if reg.Encode == nil {
-				return fmt.Errorf("plug: response encoder for method %s (0x%08x) is nil", info.Name, reg.ID)
-			}
-			if reg.HandleRaw != nil {
-				return fmt.Errorf("plug: method %s (0x%08x) has a raw handler", info.Name, reg.ID)
+			if h.HandleRaw != nil {
+				return fmt.Errorf("plug: method %s (0x%08x) has a raw handler", info.Name, h.ID)
 			}
 		}
-		if prev, ok := s.handlers[reg.ID]; ok {
+		if prev, ok := s.handlers[h.ID]; ok {
 			return fmt.Errorf("plug: method %s already has handler %s", info.Name, prev.info.Name)
 		}
-		if prev, ok := batch[reg.ID]; ok {
-			return fmt.Errorf("plug: duplicate handler registration in batch for method %s (already in batch as %s)", info.Name, prev.info.Name)
+		if prev, ok := staged[h.ID]; ok {
+			return fmt.Errorf("plug: duplicate handler for method %s (already staged as %s)", info.Name, prev.info.Name)
 		}
 
 		entry := handlerEntry{
 			info: info,
 		}
-		if reg.Raw {
-			entry.invokeRaw = newRawInvoke(s, info, reg)
+		if h.Raw {
+			entry.invokeRaw = newRawInvoke(s, info, h)
 		} else {
-			entry.invoke = newInvoke(s, info, reg)
-			entry.typed = reg.Typed
-			entry.errors = reg.Errors
+			entry.invoke = newInvoke(s, info, h)
+			entry.typed = h.Typed
+			entry.errors = h.Errors
 		}
-		batch[reg.ID] = entry
+		staged[h.ID] = entry
 	}
 
-	maps.Copy(s.handlers, batch)
+	maps.Copy(s.handlers, staged)
 	return nil
 }
 
 func newInvoke(
 	s *Server,
-	info MethodInfo,
-	reg plugimpl.Registration,
+	info Method,
+	reg plugimpl.Handler,
 ) func(context.Context, []byte) callResult {
 	return func(ctx context.Context, payload []byte) callResult {
 		call, request, result, ok := s.beginCall(ctx, info, reg.Decode, payload)
@@ -760,7 +766,7 @@ func (a *activeCalls) cancelAll() {
 type callState struct {
 	server       *Server
 	ctx          context.Context
-	method       MethodInfo
+	method       Method
 	principal    Principal
 	hasPrincipal bool
 	started      time.Time
@@ -768,7 +774,7 @@ type callState struct {
 
 func (s *Server) beginCall(
 	ctx context.Context,
-	method MethodInfo,
+	method Method,
 	decode func([]byte, uint32, uint64) (any, error),
 	payload []byte,
 ) (callState, any, callResult, bool) {
@@ -787,7 +793,7 @@ func (s *Server) beginCall(
 	return c, request, result, ok
 }
 
-func (s *Server) newCall(ctx context.Context, method MethodInfo) callState {
+func (s *Server) newCall(ctx context.Context, method Method) callState {
 	principal, found := PrincipalFromContext(ctx)
 	c := callState{
 		server:       s,
@@ -969,8 +975,8 @@ func (s *Server) serveRawCall(
 
 func newRawInvoke(
 	s *Server,
-	info MethodInfo,
-	reg plugimpl.Registration,
+	info Method,
+	reg plugimpl.Handler,
 ) func(context.Context, []byte, *RawStream) callResult {
 	return func(ctx context.Context, payload []byte, stream *RawStream) callResult {
 		call, request, result, ok := s.beginCall(ctx, info, reg.Decode, payload)

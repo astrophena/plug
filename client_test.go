@@ -45,7 +45,7 @@ func TestClientCancelWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, peer := blockedClient(t)
 		var (
-			m           = plugimpl.NewMethod(c.schema, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
+			m           = plugimpl.NewRPC(c.schema, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
 			ctx, cancel = context.WithCancel(t.Context())
 			msg         = strings.Repeat("request", 1024)
 			done        = make(chan error, 1)
@@ -118,7 +118,7 @@ func TestClientCloseWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _ := blockedClient(t)
 		var (
-			m    = plugimpl.NewMethod(c.schema, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
+			m    = plugimpl.NewRPC(c.schema, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
 			done = make(chan error, 1)
 		)
 

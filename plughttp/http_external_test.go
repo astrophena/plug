@@ -270,7 +270,7 @@ func TestConcurrentRequests(t *testing.T) {
 func service(t *testing.T, opts plug.ServerOptions) *plug.Server {
 	t.Helper()
 	if opts.Security.Authorize == nil {
-		opts.Security.Authorize = func(_ context.Context, p plug.Principal, permission string, _ plug.MethodInfo, _ any) error {
+		opts.Security.Authorize = func(_ context.Context, p plug.Principal, permission string, _ plug.Method, _ any) error {
 			if p.Subject != "allowed" || permission != greeter.PermissionUserRead {
 				return errors.New("access denied")
 			}

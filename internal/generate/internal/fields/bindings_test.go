@@ -28,7 +28,7 @@ func TestHTTP(t *testing.T) {
 	t.Cleanup(func() { methodEcho = saved })
 	codec.Encode = nil
 	codec.Decode = nil
-	methodEcho = plugimpl.NewMethod(saved.Schema(), saved.ID(), saved.Request(), saved.Response(), codec)
+	methodEcho = plugimpl.NewRPC(saved.Schema(), saved.ID(), saved.Request(), saved.Response(), codec)
 
 	s, err := plug.NewServer(&Schema, plug.ServerOptions{})
 	if err != nil {

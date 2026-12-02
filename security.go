@@ -19,11 +19,11 @@ type Principal struct {
 	Attributes map[string]string
 }
 
-// Authenticator derives a principal from a connection.
+// Authenticator identifies a caller from a connection.
 type Authenticator func(context.Context, net.Conn) (Principal, error)
 
 // Authorizer checks a caller's permission for a method and request.
-type Authorizer func(context.Context, Principal, string, MethodInfo, any) error
+type Authorizer func(context.Context, Principal, string, Method, any) error
 
 // Security configures authentication and authorization.
 type Security struct {

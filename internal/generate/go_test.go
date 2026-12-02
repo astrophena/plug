@@ -56,14 +56,14 @@ test.ping -> void throws Failure
 func BenchmarkEncodeFields(b *testing.B) {
 	for _, n := range []int{8, 64, 512} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			fields := []plug.FieldInfo{
+			fields := []plug.Field{
 				{
 					Name: "id",
 					Type: plugimpl.PrimitiveType("u32"),
 				},
 			}
 			for i := range n {
-				fields = append(fields, plug.FieldInfo{
+				fields = append(fields, plug.Field{
 					Name: fmt.Sprintf("field%d", i),
 					Type: plugimpl.OptionalType(plugimpl.PrimitiveType("bool")),
 				})

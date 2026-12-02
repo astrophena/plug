@@ -116,7 +116,7 @@ func (g *tsGenerator) writeTypes() {
 	}
 }
 
-func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.FieldInfo, tagged bool) {
+func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.Field, tagged bool) {
 	if len(fields) == 0 {
 		g.line("export class %s extends HTTPError {", name)
 	} else {
@@ -175,7 +175,7 @@ func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.Field
 }
 
 // Error metadata stays on the class; conflicting schema fields stay in details.
-func (g *tsGenerator) errorField(f plug.FieldInfo) bool {
+func (g *tsGenerator) errorField(f plug.Field) bool {
 	switch f.Name {
 	case "message":
 		base := f.Type.Name
@@ -204,7 +204,7 @@ func (g *tsGenerator) writeRequests() {
 	}
 }
 
-func (g *tsGenerator) writeInterface(name string, fields []plug.FieldInfo, discriminator string) {
+func (g *tsGenerator) writeInterface(name string, fields []plug.Field, discriminator string) {
 	g.line("export interface %s {", name)
 	if discriminator != "" {
 		g.line("  %s", discriminator)
@@ -213,7 +213,7 @@ func (g *tsGenerator) writeInterface(name string, fields []plug.FieldInfo, discr
 	g.line("}")
 }
 
-func (g *tsGenerator) writeFields(fields []plug.FieldInfo) {
+func (g *tsGenerator) writeFields(fields []plug.Field) {
 	for _, f := range fields {
 		propName := f.Name
 		if f.Type.Optional {

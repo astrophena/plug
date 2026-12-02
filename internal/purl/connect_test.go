@@ -293,7 +293,7 @@ func newTestServer(t *testing.T, compression bool) (*plug.Server, *atomic.Int64,
 					Subject: "tester",
 				}, nil
 			},
-			Authorize: func(context.Context, plug.Principal, string, plug.MethodInfo, any) error { return nil },
+			Authorize: func(context.Context, plug.Principal, string, plug.Method, any) error { return nil },
 		},
 	})
 	if err != nil {

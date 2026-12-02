@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
-const defaultMaxFrameSize uint32 = 16 << 20
+// DefaultMaxFrameSize is the default frame size limit in bytes.
+const DefaultMaxFrameSize uint32 = 16 << 20
 
 // TypeKind classifies a schema type.
 type TypeKind uint8
@@ -27,6 +27,19 @@ const (
 	TypeSum
 )
 
+func (k TypeKind) String() string {
+	switch k {
+	case TypeNewtype:
+		return "newtype"
+	case TypeRecord:
+		return "record"
+	case TypeSum:
+		return "sum"
+	default:
+		return fmt.Sprintf("typeKind(%d)", uint8(k))
+	}
+}
+
 // Schema describes a Plug service.
 type Schema struct {
 	// Package names the schema and generated Go package.
@@ -36,14 +49,14 @@ type Schema struct {
 	// Family identifies Package and Major independently of additive changes.
 	Family        [32]byte
 	Documentation string
-	// Fingerprint identifies the normalized wire schema.
+	// Fingerprint identifies the wire schema.
 	Fingerprint [32]byte
-	// Source is the canonical schema returned by inspection.
+	// Source is the formatted schema returned by inspection.
 	Source      string
-	Permissions []PermissionInfo
-	Types       []TypeInfo
-	Categories  []CategoryInfo
-	Methods     []MethodInfo
+	Permissions []Permission
+	Types       []Type
+	Categories  []Category
+	Methods     []Method
 }
 
 // FamilyFingerprint hashes the package name and major version.
@@ -51,28 +64,28 @@ func FamilyFingerprint(packageName string, major uint16) [32]byte {
 	return sha256.Sum256([]byte(packageName + "\x00" + strconv.FormatUint(uint64(major), 10)))
 }
 
-// TypeInfo describes a named schema type.
-type TypeInfo struct {
+// Type describes a named schema type.
+type Type struct {
 	Name          string
 	Documentation string
 	Kind          TypeKind
 	// Underlying names the primitive used by a newtype.
 	Underlying string
-	// Error reports whether the type is dedicated to method failures.
+	// Error reports whether this is an error type.
 	Error bool
 	// Constructors lists record or sum constructors.
-	Constructors []ConstructorInfo
+	Constructors []Constructor
 }
 
-// ConstructorInfo describes a record or sum constructor.
-type ConstructorInfo struct {
+// Constructor describes a record or sum constructor.
+type Constructor struct {
 	Name          string
 	Documentation string
-	// ID is the constructor's canonical CRC32.
+	// ID is the constructor's wire CRC32.
 	ID uint32
 	// Fields lists positional constructor fields.
-	Fields []FieldInfo
-	// HTTPStatus is the HTTP response status for this application error.
+	Fields []Field
+	// HTTPStatus is the HTTP response status for this declared error.
 	HTTPStatus int
 }
 
@@ -85,7 +98,6 @@ const (
 	TypeExprList
 )
 
-// String returns the kind name.
 func (k TypeExprKind) String() string {
 	switch k {
 	case TypeExprPrimitive:
@@ -107,29 +119,14 @@ type TypeExpr struct {
 	Optional bool
 }
 
-// PrimitiveType returns an expression for the named primitive.
-func PrimitiveType(name string) TypeExpr {
-	return TypeExpr{
-		Kind: TypeExprPrimitive,
-		Name: name,
-	}
-}
+// PrimitiveType returns a primitive [TypeExpr].
+func PrimitiveType(name string) TypeExpr { return TypeExpr{Kind: TypeExprPrimitive, Name: name} }
 
-// NamedType returns an expression for a schema-defined type.
-func NamedType(name string) TypeExpr {
-	return TypeExpr{
-		Kind: TypeExprNamed,
-		Name: name,
-	}
-}
+// NamedType returns a named [TypeExpr].
+func NamedType(name string) TypeExpr { return TypeExpr{Kind: TypeExprNamed, Name: name} }
 
-// ListType returns a list expression with the given element type.
-func ListType(element TypeExpr) TypeExpr {
-	return TypeExpr{
-		Kind:    TypeExprList,
-		Element: &element,
-	}
-}
+// ListType returns a list [TypeExpr] with the given element type.
+func ListType(element TypeExpr) TypeExpr { return TypeExpr{Kind: TypeExprList, Element: &element} }
 
 // OptionalType returns the optional form of expr.
 func OptionalType(expr TypeExpr) TypeExpr {
@@ -137,52 +134,53 @@ func OptionalType(expr TypeExpr) TypeExpr {
 	return expr
 }
 
-// String returns the canonical type expression.
+// String formats t in schema syntax.
 func (t TypeExpr) String() string {
-	var b strings.Builder
-	if t.Optional {
-		b.WriteString("opt ")
-	}
+	var base string
 	switch t.Kind {
 	case TypeExprList:
-		b.WriteString("list ")
 		if t.Element != nil {
-			b.WriteString(t.Element.String())
+			base = "list<" + t.Element.String() + ">"
+		} else {
+			base = "list<>"
 		}
 	default:
-		b.WriteString(t.Name)
+		base = t.Name
 	}
-	return b.String()
+	if t.Optional {
+		return base + "?"
+	}
+	return base
 }
 
-// FieldInfo describes a request or constructor field.
-type FieldInfo struct {
+// Field describes a request or constructor field.
+type Field struct {
 	Name          string
 	Documentation string
 	Type          TypeExpr
 }
 
-// MethodInfo describes an RPC method.
-type MethodInfo struct {
+// Method describes an RPC method.
+type Method struct {
 	Name          string
 	Documentation string
-	// ID is the method's canonical CRC32.
+	// ID is the method's wire CRC32.
 	ID uint32
 	// Fields lists positional request fields.
-	Fields   []FieldInfo
+	Fields   []Field
 	Response TypeExpr
-	// Error names the declared application-error type, if any.
+	// Error names the declared error type, if any.
 	Error string
-	// Public reports whether anonymous callers may invoke the method.
+	// Public reports whether anonymous callers may call the method.
 	Public bool
-	// Permission is required to invoke a private method.
+	// Permission is required to call a private method.
 	Permission string
-	HTTP       []HTTPBindingInfo
+	HTTP       []HTTPBinding
 }
 
-// CategoryInfo groups schema types and methods for documentation.
-// Categories do not affect wire IDs, fingerprints, or dispatch.
-type CategoryInfo struct {
+// Category groups schema types and methods for documentation.
+// Categories do not affect wire IDs or fingerprints.
+type Category struct {
 	Name          string
 	Documentation string
 	Types         []string
@@ -219,7 +217,7 @@ func CopySchema(schema *Schema) *Schema {
 	return &cp
 }
 
-func copyFields(fields []FieldInfo) []FieldInfo {
+func copyFields(fields []Field) []Field {
 	fields = slices.Clone(fields)
 	for i := range fields {
 		fields[i].Type = copyTypeExpr(fields[i].Type)
@@ -250,13 +248,13 @@ func ValidateSchema(schema *Schema) error {
 		return fmt.Errorf("plug: schema family does not match package %s version %d", schema.Package, schema.Major)
 	}
 	if schema.Source == "" {
-		return fmt.Errorf("plug: canonical schema source is empty")
+		return fmt.Errorf("plug: schema source is empty")
 	}
 	if !utf8.ValidString(schema.Source) {
-		return fmt.Errorf("plug: canonical schema source is not UTF-8")
+		return fmt.Errorf("plug: schema source is not UTF-8")
 	}
-	if uint64(len(schema.Source)) > uint64(defaultMaxFrameSize) {
-		return fmt.Errorf("plug: canonical schema has %d bytes; maximum is %d", len(schema.Source), defaultMaxFrameSize)
+	if uint64(len(schema.Source)) > uint64(DefaultMaxFrameSize) {
+		return fmt.Errorf("plug: schema source has %d bytes; maximum is %d", len(schema.Source), DefaultMaxFrameSize)
 	}
 	permissions := make(map[string]bool, len(schema.Permissions))
 	for _, permission := range schema.Permissions {
@@ -280,7 +278,7 @@ func ValidateSchema(schema *Schema) error {
 			return fmt.Errorf("plug: method %s requires undeclared permission %s", method.Name, method.Permission)
 		}
 		if method.Response.Kind == TypeExprPrimitive && method.Response.Name == "raw" {
-			if method.Response.Optional || method.Response.Element != nil {
+			if !MethodIsRaw(method) {
 				return fmt.Errorf("plug: method %s has invalid raw response metadata", method.Name)
 			}
 			if len(method.HTTP) != 0 {
@@ -293,22 +291,22 @@ func ValidateSchema(schema *Schema) error {
 }
 
 // LookupMethod returns the method with id.
-func LookupMethod(schema *Schema, id uint32) (MethodInfo, bool) {
+func LookupMethod(schema *Schema, id uint32) (Method, bool) {
 	if schema == nil {
-		return MethodInfo{}, false
+		return Method{}, false
 	}
 	for _, method := range schema.Methods {
 		if method.ID == id {
 			return method, true
 		}
 	}
-	return MethodInfo{}, false
+	return Method{}, false
 }
 
 // LookupConstructor returns the constructor with id.
-func LookupConstructor(schema *Schema, id uint32) (ConstructorInfo, bool) {
+func LookupConstructor(schema *Schema, id uint32) (Constructor, bool) {
 	if schema == nil {
-		return ConstructorInfo{}, false
+		return Constructor{}, false
 	}
 	for _, typ := range schema.Types {
 		for _, constructor := range typ.Constructors {
@@ -317,23 +315,23 @@ func LookupConstructor(schema *Schema, id uint32) (ConstructorInfo, bool) {
 			}
 		}
 	}
-	return ConstructorInfo{}, false
+	return Constructor{}, false
 }
 
 // MethodIsRaw reports whether method transfers its connection to the handler.
-func MethodIsRaw(method MethodInfo) bool {
+func MethodIsRaw(method Method) bool {
 	return method.Response.Kind == TypeExprPrimitive && method.Response.Name == "raw" && !method.Response.Optional && method.Response.Element == nil
 }
 
-// PermissionInfo describes a permission.
-type PermissionInfo struct {
+// Permission describes a permission.
+type Permission struct {
 	// Name is the dotted permission identifier.
 	Name          string
 	Documentation string
 }
 
-// HTTPBindingInfo describes an HTTP route declared by a method.
-type HTTPBindingInfo struct {
+// HTTPBinding describes an HTTP route declared by a method.
+type HTTPBinding struct {
 	// Verb is the uppercase HTTP method.
 	Verb string
 	// Path is the net/http ServeMux path pattern.
@@ -346,8 +344,8 @@ type RemoteSchema struct {
 	Version uint16
 	// Family identifies the peer's package and major version.
 	Family [32]byte
-	// Fingerprint identifies the peer's normalized wire schema.
+	// Fingerprint identifies the peer's wire schema.
 	Fingerprint [32]byte
-	// Source is the peer's canonical schema.
+	// Source is the peer's formatted schema.
 	Source string
 }
