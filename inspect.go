@@ -18,21 +18,25 @@ func Inspect(ctx context.Context, conn net.Conn) (remote RemoteSchema, err error
 	}
 	defer func() { err = errors.Join(err, conn.Close()) }()
 	err = runConnIO(ctx, conn, func() error {
-		if err := writeClientHello(conn, handshakeInspect, false, false, [32]byte{}, [32]byte{}); err != nil {
+		if err := writeInspectHello(conn); err != nil {
 			return err
 		}
-		status, value, err := readServerHello(conn, true)
+		status, err := readServerStatus(conn)
+		if err != nil {
+			return err
+		}
+		value, err := readServerDescription(conn)
 		if err != nil {
 			return err
 		}
 		remote = value
-		if status == handshakeUnsupportedVersion || remote.Version != wireVersion {
+		if status == statusBadVersion || remote.Version != uint16(wireVersion) {
 			return &VersionMismatchError{
-				Local:  wireVersion,
+				Local:  uint16(wireVersion),
 				Remote: remote,
 			}
 		}
-		if status != handshakeOK {
+		if status != statusOK {
 			return fmt.Errorf("plug: inspect failed with handshake status %d", status)
 		}
 		return nil

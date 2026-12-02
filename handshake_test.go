@@ -26,35 +26,37 @@ func TestHandshakeEncoding(t *testing.T) {
 		fingerprint[i] = byte(32 + i)
 	}
 	for name, tc := range map[string]struct {
-		mode             handshakeMode
+		inspect          bool
 		strict, compress bool
 		flags            byte
 	}{
-		"call": {
-			mode: handshakeCall,
-		},
+		"call": {},
 		"strict": {
-			mode:   handshakeCall,
 			strict: true,
 			flags:  2,
 		},
 		"compressed": {
-			mode:     handshakeCall,
 			compress: true,
 			flags:    4,
 		},
 		"inspect": {
-			mode:  handshakeInspect,
-			flags: 1,
+			inspect: true,
+			flags:   1,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			conn := new(memoryConn)
-			if err := writeClientHello(conn, tc.mode, tc.strict, tc.compress, family, fingerprint); err != nil {
+			var err error
+			if tc.inspect {
+				err = writeInspectHello(conn)
+			} else {
+				err = writeCallHello(conn, tc.strict, tc.compress, family, fingerprint)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			want := []byte{'P', 'L', 'U', 'G', 1, tc.flags}
-			if tc.mode == handshakeCall {
+			if !tc.inspect {
 				want = append(want, family[:16]...)
 				want = append(want, fingerprint[:16]...)
 			}
@@ -63,13 +65,13 @@ func TestHandshakeEncoding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			testutil.AssertEqual(t, got.mode, tc.mode)
+			testutil.AssertEqual(t, got.inspect, tc.inspect)
 			testutil.AssertEqual(t, got.version, wireVersion)
 			testutil.AssertEqual(t, got.strict, tc.strict)
 			testutil.AssertEqual(t, got.compression, tc.compress)
-			if tc.mode == handshakeCall {
-				testutil.AssertEqual(t, got.family, handshakeHash(family))
-				testutil.AssertEqual(t, got.fingerprint, handshakeHash(fingerprint))
+			if !tc.inspect {
+				testutil.AssertEqual(t, got.family, [hashPrefixSize]byte(family[:hashPrefixSize]))
+				testutil.AssertEqual(t, got.fingerprint, [hashPrefixSize]byte(fingerprint[:hashPrefixSize]))
 			}
 		})
 	}
@@ -79,22 +81,26 @@ func TestServerHandshakeEncoding(t *testing.T) {
 	sch := echoSchema("string")
 	accepted := new(memoryConn)
 
-	if err := writeServerHello(accepted, handshakeOK, sch, false); err != nil {
+	if err := writeServerHello(accepted, statusOK, sch, false); err != nil {
 		t.Fatal(err)
 	}
 	testutil.AssertEqual(t, accepted.Bytes(), []byte{0})
 
 	described := new(memoryConn)
-	if err := writeServerHello(described, handshakeSchemaMismatch, sch, true); err != nil {
+	if err := writeServerHello(described, statusSchemaMismatch, sch, true); err != nil {
 		t.Fatal(err)
 	}
-	status, remote, err := readServerHello(described, true)
+	status, err := readServerStatus(described)
 	if err != nil {
 		t.Fatal(err)
 	}
-	testutil.AssertEqual(t, status, handshakeSchemaMismatch)
+	remote, err := readServerDescription(described)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.AssertEqual(t, status, statusSchemaMismatch)
 	testutil.AssertEqual(t, remote, RemoteSchema{
-		Version:     wireVersion,
+		Version:     uint16(wireVersion),
 		Family:      sch.Family,
 		Fingerprint: sch.Fingerprint,
 		Source:      sch.Source,
@@ -118,10 +124,14 @@ func TestHandshakeCancellation(t *testing.T) {
 				var (
 					conn, peer  = net.Pipe()
 					ctx, cancel = context.WithCancel(t.Context())
+					done        = make(chan error, 1)
 				)
 				defer peer.Close()
+				defer cancel()
+				go func() { done <- run(ctx, conn) }()
+				synctest.Wait()
 				cancel()
-				if err := run(ctx, conn); !errors.Is(err, context.Canceled) {
+				if err := <-done; !errors.Is(err, context.Canceled) {
 					t.Fatalf("handshake = %v; want context.Canceled", err)
 				}
 			})

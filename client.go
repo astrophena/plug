@@ -24,11 +24,7 @@ const numPendingShards = 16
 
 type pendingShard struct {
 	mu sync.Mutex
-	m  map[uint64]*pendingCall
-}
-
-type pendingCall struct {
-	response chan frame
+	m  map[uint64]chan frame
 }
 
 type clientRequest struct {
@@ -67,7 +63,7 @@ func NewClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOp
 		return nil, fmt.Errorf("plug: connection is nil")
 	}
 
-	schema, limits, err := normalizeSchemaLimits(schema, opts.Limits)
+	schema, limits, err := prepareSchema(schema, opts.Limits)
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
@@ -84,16 +80,12 @@ func NewClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOp
 		cancelReady: make(chan struct{}, 1),
 		done:        make(chan struct{}),
 		pendingPool: sync.Pool{
-			New: func() any {
-				return &pendingCall{
-					response: make(chan frame, 1),
-				}
-			},
+			New: func() any { return make(chan frame, 1) },
 		},
 	}
 	c.framer = newFramer(conn, bufio.NewReaderSize(conn, 32*1024), c.limits, compression)
 	for i := range c.shards {
-		c.shards[i].m = make(map[uint64]*pendingCall)
+		c.shards[i].m = make(map[uint64]chan frame)
 	}
 
 	go c.readLoop()
@@ -123,7 +115,7 @@ func DialFunc(ctx context.Context, dial func(context.Context) (net.Conn, error),
 		return nil, err
 	}
 	c, err := NewClient(ctx, conn, schema, opts)
-	if !opts.Compression || !errors.Is(err, errCompressionUnsupported) {
+	if !opts.Compression || !errors.Is(err, errNoZstd) {
 		return c, err
 	}
 
@@ -140,7 +132,7 @@ func (c *Client) call(ctx context.Context, methodID uint32, enc *plugimpl.Encode
 	if id == 0 {
 		id = c.nextID.Add(1)
 	}
-	pending := c.pendingPool.Get().(*pendingCall)
+	pending := c.pendingPool.Get().(chan frame)
 	if err := c.addPending(id, pending); err != nil {
 		c.pendingPool.Put(pending)
 		plugimpl.ReleaseEncoder(enc)
@@ -154,7 +146,7 @@ func (c *Client) call(ctx context.Context, methodID uint32, enc *plugimpl.Encode
 	}
 
 	select {
-	case value := <-pending.response:
+	case value := <-pending:
 		c.pendingPool.Put(pending)
 		return value, nil
 	case <-ctx.Done():
@@ -218,12 +210,12 @@ func (c *Client) readLoop() {
 		shard.mu.Unlock()
 
 		if ok {
-			pending.response <- value
+			pending <- value
 		}
 	}
 }
 
-func (c *Client) addPending(id uint64, pending *pendingCall) error {
+func (c *Client) addPending(id uint64, pending chan frame) error {
 	select {
 	case <-c.done:
 		return c.closeErr
@@ -233,12 +225,6 @@ func (c *Client) addPending(id uint64, pending *pendingCall) error {
 	shard := &c.shards[id%numPendingShards]
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
-
-	select {
-	case <-c.done:
-		return c.closeErr
-	default:
-	}
 
 	shard.m[id] = pending
 	return nil
@@ -336,12 +322,12 @@ func (c *Client) shutdown(reason error) error {
 	return closeResult
 }
 
-// Call invokes method with req.
+// Call calls method with req.
 // Canceling ctx stops waiting for a response
 // and requests cancellation on the server.
 func (c *Client) Call[Request, Response any](
 	ctx context.Context,
-	method plugimpl.RPC[Request, Response],
+	rpc plugimpl.RPC[Request, Response],
 	req Request,
 ) (Response, error) {
 	var zero Response
@@ -349,7 +335,7 @@ func (c *Client) Call[Request, Response any](
 	if c == nil {
 		return zero, fmt.Errorf("plug: client is nil")
 	}
-	if err := method.Validate(c.schema); err != nil {
+	if err := rpc.Validate(c.schema); err != nil {
 		return zero, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -357,17 +343,17 @@ func (c *Client) Call[Request, Response any](
 	}
 
 	maxList := c.limits.MaxListElements
-	enc, err := plugimpl.EncodePooled(method.Request(), req, maxList)
+	enc, err := plugimpl.EncodePooled(rpc.Request(), req, maxList)
 	if err != nil {
-		return zero, fmt.Errorf("plug: encode request for %s: %w", method.Method().Name, err)
+		return zero, fmt.Errorf("plug: encode request for %s: %w", rpc.Method().Name, err)
 	}
 
-	result, err := c.call(ctx, method.ID(), enc)
+	result, err := c.call(ctx, rpc.ID(), enc)
 	if err != nil {
 		return zero, err
 	}
 
-	response, err, protocolError := decodeMethodResult(method, result, c.limits)
+	response, err, protocolError := decodeMethodResult(rpc, result, c.limits)
 	if protocolError {
 		c.shutdown(err)
 	}
@@ -375,19 +361,19 @@ func (c *Client) Call[Request, Response any](
 }
 
 func decodeMethodResult[Request, Response any](
-	method plugimpl.RPC[Request, Response],
+	rpc plugimpl.RPC[Request, Response],
 	result frame,
 	limits Limits,
 ) (Response, error, bool) {
 	var zero Response
 	if result.kind == frameResponse {
-		decoded, err := plugimpl.Decode(method.Response(), result.payload, limits.MaxListElements, limits.MaxDecodeBytes)
+		decoded, err := plugimpl.Decode(rpc.Response(), result.payload, limits.MaxListElements, limits.MaxDecodeBytes)
 		if err != nil {
-			return zero, fmt.Errorf("plug: decode response for %s: %w", method.Method().Name, err), true
+			return zero, fmt.Errorf("plug: decode response for %s: %w", rpc.Method().Name, err), true
 		}
 		return decoded, nil, false
 	}
-	err, protocolError := decodeResultError(method.Method(), method.Errors(), result, limits, "response")
+	err, protocolError := decodeResultError(rpc.Method(), rpc.Errors(), result, limits, "response")
 	return zero, err, protocolError
 }
 
@@ -417,7 +403,7 @@ func decodeResultError(
 		}
 		errCode := ErrorCode(result.code)
 		if errCode < ErrorBadRequest || errCode > ErrorUnimplemented {
-			return fmt.Errorf("plug: unknown core error code %d", errCode), true
+			return fmt.Errorf("plug: unknown protocol error code %d", errCode), true
 		}
 		return &RemoteError{
 			Code:    errCode,

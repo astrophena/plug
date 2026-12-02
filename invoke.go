@@ -7,6 +7,8 @@ package plug
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
+	"strings"
 	"time"
 
 	"go.astrophena.name/plug/plugimpl"
@@ -20,7 +22,7 @@ import (
 // Derive ctx from [Server.Context] for shutdown cancellation.
 func (s *Server) Invoke[Request, Response any](
 	ctx context.Context,
-	method plugimpl.RPC[Request, Response],
+	rpc plugimpl.RPC[Request, Response],
 	req Request,
 ) (Response, error) {
 	var zero Response
@@ -28,15 +30,15 @@ func (s *Server) Invoke[Request, Response any](
 	if s == nil {
 		return zero, fmt.Errorf("plug: server is nil")
 	}
-	if err := method.Validate(s.schema); err != nil {
+	if err := rpc.Validate(s.schema); err != nil {
 		return zero, err
 	}
 	if err := s.Seal(); err != nil {
 		return zero, err
 	}
 
-	entry := s.handlers[method.ID()]
-	handle, ok := entry.typed.(func(context.Context, Request) (Response, error))
+	entry := s.handlers[rpc.ID()]
+	handle, ok := entry.reg.Typed.(func(context.Context, Request) (Response, error))
 	if !ok || handle == nil {
 		return zero, fmt.Errorf("plug: method %s has different Go request or response types", entry.info.Name)
 	}
@@ -65,14 +67,14 @@ func (s *Server) Invoke[Request, Response any](
 			return err
 		})
 		if panicErr != nil {
-			return call.internal(StageHandlerPanic, panicErr, duration, "internal server error")
+			return call.internal(StageHandler, panicErr, duration, "internal server error")
 		}
 		if err != nil {
-			if result, ok := call.localError(entry.errors, err, duration); ok {
+			if result, ok := call.localError(entry.reg.Errors, err, duration); ok {
 				callErr = err
 				return result
 			}
-			return call.internal(StageHandlerPanic, err, duration, "internal server error")
+			return call.internal(StageHandler, err, duration, "internal server error")
 		}
 		return call.succeed(callResult{
 			kind: frameResponse,
@@ -104,4 +106,249 @@ func (c *callState) localError(codec plugimpl.ErrorCodec, err error, duration ti
 		kind: frameApplicationError,
 		code: id,
 	}, duration, CallApplicationError, err), true
+}
+
+type callResult struct {
+	kind       frameKind
+	code       uint32
+	payload    []byte
+	enc        *plugimpl.Encoder
+	fatal      bool
+	observeCtx context.Context
+	event      CallEvent
+}
+
+func (r *callResult) release() {
+	if r.enc != nil {
+		plugimpl.ReleaseEncoder(r.enc)
+		r.enc = nil
+		r.payload = nil
+	}
+}
+
+func (r *callResult) observe(s *Server, stats payloadStats) {
+	if r.observeCtx == nil {
+		return
+	}
+	r.event.PayloadSize = stats.size
+	r.event.Compressed = stats.compressed
+	r.event.CompressedSize = stats.compressedSize
+	s.safeObserveCall(r.observeCtx, r.event)
+	r.observeCtx = nil
+}
+
+func (s *Server) invokeFramed(ctx context.Context, entry handlerEntry, payload []byte) callResult {
+	call, request, result, ok := s.beginCall(ctx, entry.info, entry.reg.Decode, payload)
+	if !ok {
+		return result
+	}
+
+	var response any
+	duration, callErr, panicErr := call.run(func() error {
+		var err error
+		response, err = entry.reg.Handle(ctx, request)
+		return err
+	})
+	if panicErr != nil {
+		return call.internal(StageHandler, panicErr, duration, "internal server error")
+	}
+	if callErr != nil {
+		if result, ok := call.applicationError(entry.reg.Errors, callErr, duration); ok {
+			return result
+		}
+		return call.internal(StageHandler, callErr, duration, "internal server error")
+	}
+
+	enc, err := entry.reg.Encode(response, s.limits.MaxListElements)
+	if err != nil {
+		return call.internal(
+			StageEncodeResponse,
+			err,
+			duration,
+			fmt.Sprintf("encode %s response: %v", entry.info.Name, err),
+		)
+	}
+	return call.succeed(callResult{
+		kind:    frameResponse,
+		payload: enc.Data(),
+		enc:     enc,
+	}, duration)
+}
+
+func invokeSafely(invoke func() callResult) (result callResult) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result = protocolResult(ErrorInternal, "internal server error", false)
+		}
+	}()
+	return invoke()
+}
+
+func protocolResult(code ErrorCode, message string, fatal bool) callResult {
+	return callResult{
+		kind:    frameProtocolError,
+		code:    uint32(code),
+		payload: []byte(strings.ToValidUTF8(message, "")),
+		fatal:   fatal,
+	}
+}
+
+type callState struct {
+	server       *Server
+	ctx          context.Context
+	method       Method
+	principal    Principal
+	hasPrincipal bool
+	started      time.Time
+}
+
+func (s *Server) beginCall(
+	ctx context.Context,
+	method Method,
+	decode func([]byte, uint32, uint64) (any, error),
+	payload []byte,
+) (callState, any, callResult, bool) {
+	c := s.newCall(ctx, method)
+	request, err := decode(payload, s.limits.MaxListElements, s.limits.MaxDecodeBytes)
+	if err != nil {
+		return c, request, c.reject(
+			StageDecodeRequest,
+			err,
+			ErrorBadRequest,
+			fmt.Sprintf("decode %s request: %v", method.Name, err),
+			true,
+		), false
+	}
+	result, ok := c.authorize(request)
+	return c, request, result, ok
+}
+
+func (s *Server) newCall(ctx context.Context, method Method) callState {
+	principal, found := PrincipalFromContext(ctx)
+	c := callState{
+		server:       s,
+		ctx:          ctx,
+		method:       method,
+		principal:    principal,
+		hasPrincipal: found,
+	}
+	if s.observeCall != nil {
+		c.started = time.Now()
+	}
+	return c
+}
+
+func (c *callState) authorize(request any) (callResult, bool) {
+	if c.method.Public {
+		return callResult{}, true
+	}
+
+	if !c.hasPrincipal {
+		err := fmt.Errorf("method requires an authenticated principal")
+		return c.reject(
+			StageAuthorize,
+			err,
+			ErrorUnauthenticated,
+			"method requires an authenticated principal",
+			false,
+		), false
+	}
+	if err := c.server.security.Authorize(c.ctx, c.principal, c.method.Permission, c.method, request); err != nil {
+		return c.reject(
+			StageAuthorize,
+			err,
+			ErrorPermissionDenied,
+			"permission denied",
+			false,
+		), false
+	}
+	return callResult{}, true
+}
+
+func (c *callState) reject(
+	stage ErrorStage,
+	err error,
+	code ErrorCode,
+	message string,
+	fatal bool,
+) callResult {
+	c.report(stage, err)
+	return c.complete(protocolResult(code, message, fatal), 0, CallRejected, err)
+}
+
+func (c *callState) applicationError(codec plugimpl.ErrorCodec, err error, duration time.Duration) (callResult, bool) {
+	if codec.Encode == nil {
+		return callResult{}, false
+	}
+	id, enc, ok := plugimpl.EncodeError(codec, err, c.server.limits.MaxListElements)
+	if !ok {
+		return callResult{}, false
+	}
+	if encodeErr := enc.Err(); encodeErr != nil {
+		plugimpl.ReleaseEncoder(enc)
+		return c.internal(
+			StageEncodeResponse,
+			encodeErr,
+			duration,
+			fmt.Sprintf("encode %s application error: %v", c.method.Name, encodeErr),
+		), true
+	}
+	return c.complete(callResult{
+		kind:    frameApplicationError,
+		code:    id,
+		payload: enc.Data(),
+		enc:     enc,
+	}, duration, CallApplicationError, err), true
+}
+
+func (c *callState) internal(stage ErrorStage, err error, duration time.Duration, message string) callResult {
+	c.report(stage, err)
+	return c.complete(protocolResult(ErrorInternal, message, false), duration, CallInternalError, err)
+}
+
+func (c *callState) succeed(result callResult, duration time.Duration) callResult {
+	return c.complete(result, duration, CallSucceeded, nil)
+}
+
+func (c *callState) report(stage ErrorStage, err error) {
+	c.server.safeReportError(c.ctx, ErrorEvent{
+		Stage:     stage,
+		Method:    c.method,
+		Principal: c.principal,
+		Err:       err,
+	})
+}
+
+func (c *callState) complete(result callResult, duration time.Duration, outcome CallOutcome, err error) callResult {
+	if c.server.observeCall == nil {
+		return result
+	}
+	result.observeCtx = c.ctx
+	result.event = CallEvent{
+		Method:          c.method,
+		Principal:       c.principal,
+		HasPrincipal:    c.hasPrincipal,
+		Duration:        time.Since(c.started),
+		HandlerDuration: duration,
+		Outcome:         outcome,
+		Err:             err,
+	}
+	return result
+}
+
+func (c *callState) run(handler func() error) (duration time.Duration, err, panicErr error) {
+	var started time.Time
+	if c.server.observeCall != nil {
+		started = time.Now()
+	}
+	defer func() {
+		if !started.IsZero() {
+			duration = time.Since(started)
+		}
+		if recovered := recover(); recovered != nil {
+			panicErr = fmt.Errorf("panic: %v\n%s", recovered, debug.Stack())
+		}
+	}()
+	err = handler()
+	return duration, err, panicErr
 }

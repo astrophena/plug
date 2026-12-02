@@ -96,9 +96,9 @@ func (s *RawStream) isAccepted() bool {
 	return s.accepted
 }
 
-// OpenRaw calls method on conn and takes ownership of it.
+// OpenRaw calls rpc on conn and takes ownership of it.
 // It closes conn on error or when ctx is canceled.
-func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.RawRPC[Request], req Request, opts ClientOptions) (raw RawConn, err error) {
+func OpenRaw[Request any](ctx context.Context, conn net.Conn, rpc plugimpl.RawRPC[Request], req Request, opts ClientOptions) (raw RawConn, err error) {
 	if conn == nil {
 		return nil, fmt.Errorf("plug: connection is nil")
 	}
@@ -108,11 +108,11 @@ func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.Ra
 		}
 	}()
 
-	schema, limits, err := normalizeSchemaLimits(method.Schema(), opts.Limits)
+	schema, limits, err := prepareSchema(rpc.Schema(), opts.Limits)
 	if err != nil {
 		return nil, err
 	}
-	if err := method.Validate(schema); err != nil {
+	if err := rpc.Validate(schema); err != nil {
 		return nil, err
 	}
 	compression, err := clientHandshake(ctx, conn, schema, opts.StrictSchema, opts.Compression)
@@ -120,9 +120,9 @@ func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.Ra
 		return nil, err
 	}
 
-	payload, err := plugimpl.Encode(method.Request(), req, limits.MaxListElements)
+	payload, err := plugimpl.Encode(rpc.Request(), req, limits.MaxListElements)
 	if err != nil {
-		return nil, fmt.Errorf("plug: encode request for %s: %w", method.Method().Name, err)
+		return nil, fmt.Errorf("plug: encode request for %s: %w", rpc.Method().Name, err)
 	}
 
 	r := bufio.NewReaderSize(conn, 32*1024)
@@ -130,7 +130,7 @@ func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.Ra
 	defer f.close()
 	var resp frame
 	err = runConnIO(ctx, conn, func() error {
-		if err := f.writeRequest(1, method.ID(), payload); err != nil {
+		if err := f.writeRequest(1, rpc.ID(), payload); err != nil {
 			return err
 		}
 		resp, err = f.readFrame()
@@ -149,6 +149,73 @@ func OpenRaw[Request any](ctx context.Context, conn net.Conn, method plugimpl.Ra
 		return newRawConn(ctx, conn, r), nil
 	}
 
-	responseErr, _ := decodeResultError(method.Method(), method.Errors(), resp, limits, "raw response")
+	responseErr, _ := decodeResultError(rpc.Method(), rpc.Errors(), resp, limits, "raw response")
 	return nil, responseErr
+}
+
+func (s *Server) serveRawCall(
+	ctx context.Context,
+	conn net.Conn,
+	r *bufio.Reader,
+	f *framer,
+	req frame,
+	entry handlerEntry,
+) error {
+	callCtx, cancel, err := s.trackConnectionCall(ctx)
+	if err != nil {
+		return f.writeProtocolError(req.requestID, ErrorInternal, "server is shutting down")
+	}
+	defer s.finishConnectionCall(cancel)
+
+	raw := newRawConn(callCtx, conn, r)
+	stream := &RawStream{
+		conn: raw,
+		accept: func() error {
+			err := f.writeResponse(req.requestID, nil)
+			if err != nil {
+				s.reportWriteError(callCtx, entry.info, err)
+			}
+			return err
+		},
+	}
+	result := invokeSafely(func() callResult {
+		return s.invokeRaw(callCtx, entry, req.payload, stream)
+	})
+	defer result.release()
+
+	if stream.isAccepted() {
+		result.observe(s, payloadStats{})
+		return nil
+	}
+	stats, err := f.writeResult(req.requestID, result.kind, result.code, result.payload)
+	result.observe(s, stats)
+	if err != nil {
+		s.reportWriteError(callCtx, entry.info, err)
+	}
+	return err
+}
+
+func (s *Server) invokeRaw(ctx context.Context, entry handlerEntry, payload []byte, stream *RawStream) callResult {
+	call, request, result, ok := s.beginCall(ctx, entry.info, entry.reg.Decode, payload)
+	if !ok {
+		return result
+	}
+	duration, callErr, panicErr := call.run(func() error {
+		return entry.reg.HandleRaw(ctx, request, stream)
+	})
+	if panicErr != nil {
+		return call.internal(StageHandler, panicErr, duration, "internal server error")
+	}
+	if callErr != nil && !stream.isAccepted() {
+		if result, ok := call.applicationError(entry.reg.Errors, callErr, duration); ok {
+			return result
+		}
+	}
+	if callErr == nil && !stream.isAccepted() {
+		callErr = fmt.Errorf("raw handler returned before accepting the connection")
+	}
+	if callErr != nil {
+		return call.internal(StageHandler, callErr, duration, "internal server error")
+	}
+	return call.succeed(callResult{}, duration)
 }

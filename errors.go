@@ -6,7 +6,7 @@ package plug
 
 import "fmt"
 
-// ErrorCode identifies a core RPC failure.
+// ErrorCode identifies a protocol error.
 type ErrorCode uint32
 
 const (
@@ -17,14 +17,31 @@ const (
 	ErrorUnimplemented
 )
 
-// RemoteError is a core error returned by a peer.
+func (c ErrorCode) String() string {
+	switch c {
+	case ErrorBadRequest:
+		return "bad_request"
+	case ErrorInternal:
+		return "internal"
+	case ErrorUnauthenticated:
+		return "unauthenticated"
+	case ErrorPermissionDenied:
+		return "permission_denied"
+	case ErrorUnimplemented:
+		return "unimplemented"
+	default:
+		return fmt.Sprintf("error(%d)", uint32(c))
+	}
+}
+
+// RemoteError is a protocol error returned by a peer.
 type RemoteError struct {
 	Code    ErrorCode
 	Message string
 }
 
 func (e *RemoteError) Error() string {
-	return fmt.Sprintf("plug: remote error %d: %s", e.Code, e.Message)
+	return fmt.Sprintf("plug: remote error %s: %s", e.Code, e.Message)
 }
 
 // SchemaMismatchError reports a schema family or fingerprint mismatch.

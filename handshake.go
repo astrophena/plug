@@ -15,49 +15,42 @@ import (
 	"unicode/utf8"
 )
 
-const wireVersion uint16 = 1
+const wireVersion byte = 1
 
 const (
-	clientHeaderSize  = 6
-	handshakeHashSize = 16
-	callHelloSize     = clientHeaderSize + 2*handshakeHashSize
+	helloHeaderSize = 6
+	hashPrefixSize  = 16
+	callHelloSize   = helloHeaderSize + 2*hashPrefixSize
 
-	handshakeFlagInspect = 1 << 0
-	handshakeFlagStrict  = 1 << 1
-	handshakeFlagZstd    = 1 << 2
+	flagInspect = 1 << 0
+	flagStrict  = 1 << 1
+	flagZstd    = 1 << 2
 )
 
 var wireMagic = [4]byte{'P', 'L', 'U', 'G'}
 
-type handshakeMode uint8
-
-const (
-	handshakeCall handshakeMode = iota
-	handshakeInspect
-)
-
 type handshakeStatus uint8
 
 const (
-	handshakeOK handshakeStatus = iota
-	handshakeUnsupportedVersion
-	handshakeSchemaMismatch
-	handshakeUnsupportedCompression
+	statusOK handshakeStatus = iota
+	statusBadVersion
+	statusSchemaMismatch
+	statusNoZstd
 )
 
-var errCompressionUnsupported = errors.New("plug: compression is unsupported")
+var errNoZstd = errors.New("plug: compression is unsupported")
 
 type clientHello struct {
-	version     uint16
-	mode        handshakeMode
+	version     byte
+	inspect     bool
 	strict      bool
 	compression bool
-	family      [handshakeHashSize]byte
-	fingerprint [handshakeHashSize]byte
+	family      [hashPrefixSize]byte
+	fingerprint [hashPrefixSize]byte
 }
 
 func readClientHello(conn net.Conn) (clientHello, error) {
-	var header [clientHeaderSize]byte
+	var header [helloHeaderSize]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return clientHello{}, err
 	}
@@ -65,78 +58,77 @@ func readClientHello(conn net.Conn) (clientHello, error) {
 		return clientHello{}, fmt.Errorf("plug: invalid wire magic %q", header[:4])
 	}
 	flags := header[5]
-	if flags&^(handshakeFlagInspect|handshakeFlagStrict|handshakeFlagZstd) != 0 {
+	if flags&^(flagInspect|flagStrict|flagZstd) != 0 {
 		return clientHello{}, fmt.Errorf("plug: unknown client handshake flags 0x%02x", flags)
 	}
 	result := clientHello{
-		version:     uint16(header[4]),
-		strict:      flags&handshakeFlagStrict != 0,
-		compression: flags&handshakeFlagZstd != 0,
+		version:     header[4],
+		inspect:     flags&flagInspect != 0,
+		strict:      flags&flagStrict != 0,
+		compression: flags&flagZstd != 0,
 	}
-	if flags&handshakeFlagInspect != 0 {
-		result.mode = handshakeInspect
+	if result.inspect {
 		if result.strict || result.compression {
 			return clientHello{}, fmt.Errorf("plug: inspect handshake uses call-only flags")
 		}
 		return result, nil
 	}
 
-	var hashes [2 * handshakeHashSize]byte
+	var hashes [2 * hashPrefixSize]byte
 	if _, err := io.ReadFull(conn, hashes[:]); err != nil {
 		return clientHello{}, err
 	}
-	copy(result.family[:], hashes[:handshakeHashSize])
-	copy(result.fingerprint[:], hashes[handshakeHashSize:])
+	copy(result.family[:], hashes[:hashPrefixSize])
+	copy(result.fingerprint[:], hashes[hashPrefixSize:])
 	return result, nil
 }
 
-func writeClientHello(conn net.Conn, mode handshakeMode, strict, compression bool, family, fingerprint [32]byte) error {
-	data := make([]byte, clientHeaderSize, callHelloSize)
-	copy(data[:4], wireMagic[:])
-	data[4] = byte(wireVersion)
-	if mode == handshakeInspect {
-		data[5] |= handshakeFlagInspect
-	}
-	if strict {
-		data[5] |= handshakeFlagStrict
-	}
-	if compression {
-		data[5] |= handshakeFlagZstd
-	}
-	if mode == handshakeCall {
-		data = append(data, family[:handshakeHashSize]...)
-		data = append(data, fingerprint[:handshakeHashSize]...)
-	}
-	return writeAll(conn, data)
+func writeInspectHello(conn net.Conn) error {
+	_, err := conn.Write([]byte{'P', 'L', 'U', 'G', wireVersion, flagInspect})
+	return err
 }
 
-func writeServerHello(conn net.Conn, status handshakeStatus, schema *Schema, includeDescription bool) error {
-	if !includeDescription {
-		return writeAll(conn, []byte{byte(status)})
+func writeCallHello(conn net.Conn, strict, compression bool, family, fingerprint [32]byte) error {
+	var data [callHelloSize]byte
+	copy(data[:4], wireMagic[:])
+	data[4] = wireVersion
+	if strict {
+		data[5] |= flagStrict
+	}
+	if compression {
+		data[5] |= flagZstd
+	}
+	copy(data[helloHeaderSize:], family[:hashPrefixSize])
+	copy(data[helloHeaderSize+hashPrefixSize:], fingerprint[:hashPrefixSize])
+	_, err := conn.Write(data[:])
+	return err
+}
+
+func writeServerHello(conn net.Conn, status handshakeStatus, schema *Schema, describe bool) error {
+	if !describe {
+		_, err := conn.Write([]byte{byte(status)})
+		return err
 	}
 	data := make([]byte, 0, 1+1+32+32+binary.MaxVarintLen32+len(schema.Source))
-	data = append(data, byte(status), byte(wireVersion))
+	data = append(data, byte(status), wireVersion)
 	data = append(data, schema.Family[:]...)
 	data = append(data, schema.Fingerprint[:]...)
 	data = binary.AppendUvarint(data, uint64(len(schema.Source)))
 	data = append(data, schema.Source...)
-	return writeAll(conn, data)
+	_, err := conn.Write(data)
+	return err
 }
 
-func readServerHello(conn net.Conn, includeDescription bool) (handshakeStatus, RemoteSchema, error) {
+func readServerStatus(conn net.Conn) (handshakeStatus, error) {
 	var data [1]byte
 	if _, err := io.ReadFull(conn, data[:]); err != nil {
-		return 0, RemoteSchema{}, err
+		return 0, err
 	}
 	status := handshakeStatus(data[0])
-	if status > handshakeUnsupportedCompression {
-		return 0, RemoteSchema{}, fmt.Errorf("plug: unknown handshake status %d", status)
+	if status > statusNoZstd {
+		return 0, fmt.Errorf("plug: unknown handshake status %d", status)
 	}
-	if !includeDescription {
-		return status, RemoteSchema{}, nil
-	}
-	remote, err := readServerDescription(conn)
-	return status, remote, err
+	return status, nil
 }
 
 func readServerDescription(conn net.Conn) (RemoteSchema, error) {
@@ -158,35 +150,34 @@ func readServerDescription(conn net.Conn) (RemoteSchema, error) {
 }
 
 func clientHandshake(ctx context.Context, conn net.Conn, schema *Schema, strict, compression bool) (bool, error) {
+	wrapZstdErr := func(err error) error {
+		if compression && ctx.Err() == nil {
+			return errors.Join(errNoZstd, err)
+		}
+		return err
+	}
 	err := runConnIO(ctx, conn, func() error {
-		if err := writeClientHello(conn, handshakeCall, strict, compression, schema.Family, schema.Fingerprint); err != nil {
-			if compression && ctx.Err() == nil {
-				return errors.Join(errCompressionUnsupported, err)
-			}
-			return err
+		if err := writeCallHello(conn, strict, compression, schema.Family, schema.Fingerprint); err != nil {
+			return wrapZstdErr(err)
 		}
-		status, remote, err := readServerHello(conn, false)
+		status, err := readServerStatus(conn)
 		if err != nil {
-			if compression && ctx.Err() == nil {
-				return errors.Join(errCompressionUnsupported, err)
-			}
-			return err
+			return wrapZstdErr(err)
 		}
-		if status != handshakeOK {
-			remote, err = readServerDescription(conn)
-			if err != nil {
-				return err
-			}
+		if status == statusOK {
+			return nil
+		}
+		remote, err := readServerDescription(conn)
+		if err != nil {
+			return err
 		}
 		switch status {
-		case handshakeOK:
-			return nil
-		case handshakeUnsupportedVersion:
+		case statusBadVersion:
 			return &VersionMismatchError{
-				Local:  wireVersion,
+				Local:  uint16(wireVersion),
 				Remote: remote,
 			}
-		case handshakeSchemaMismatch:
+		case statusSchemaMismatch:
 			exact := remote.Family == schema.Family
 			local := schema.Family
 			if exact {
@@ -197,13 +188,20 @@ func clientHandshake(ctx context.Context, conn net.Conn, schema *Schema, strict,
 				Remote: remote,
 				Exact:  exact,
 			}
-		case handshakeUnsupportedCompression:
-			return errCompressionUnsupported
+		case statusNoZstd:
+			return errNoZstd
 		default:
 			return fmt.Errorf("plug: unknown handshake status %d", status)
 		}
 	})
 	return compression && err == nil, err
+}
+
+func readStreamUvarint(r io.Reader) (uint64, error) {
+	if br, ok := r.(io.ByteReader); ok {
+		return binary.ReadUvarint(br)
+	}
+	return binary.ReadUvarint(&streamByteReader{r: r})
 }
 
 func readSchemaSource(conn net.Conn) (string, error) {
@@ -224,34 +222,23 @@ func readSchemaSource(conn net.Conn) (string, error) {
 	return string(source), nil
 }
 
-func handshakeHash(value [32]byte) [handshakeHashSize]byte {
-	return [handshakeHashSize]byte(value[:handshakeHashSize])
-}
-
-func interruptConnOnContext(ctx context.Context, conn net.Conn) func() error {
+func runConnIO(ctx context.Context, conn net.Conn, run func() error) (err error) {
 	fired := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(fired)
 		conn.SetDeadline(time.Now())
 	})
-	return func() error {
-		if stop() {
-			return nil
-		}
-		<-fired
-		return conn.SetDeadline(time.Time{})
-	}
-}
-
-func runConnIO(ctx context.Context, conn net.Conn, run func() error) (err error) {
-	cleanup := interruptConnOnContext(ctx, conn)
 	defer func() {
-		cleanupErr := cleanup()
-		if contextErr := ctx.Err(); contextErr != nil {
-			err = errors.Join(contextErr, err, cleanupErr)
+		var resetErr error
+		if !stop() {
+			<-fired
+			resetErr = conn.SetDeadline(time.Time{})
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = errors.Join(ctxErr, err, resetErr)
 			return
 		}
-		err = errors.Join(err, cleanupErr)
+		err = errors.Join(err, resetErr)
 	}()
 	return run()
 }

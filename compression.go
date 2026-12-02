@@ -71,3 +71,12 @@ func (c *frameCompression) decompress(payload []byte, maximum uint64) ([]byte, e
 	}
 	return result, nil
 }
+
+func (c *frameCompression) close() {
+	if c.decoder != nil {
+		c.decoder.Close()
+		c.decoder = nil
+	}
+	// EncodeAll is synchronous and does not start a streaming encoder.
+	c.encoder = nil
+}

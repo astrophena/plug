@@ -12,14 +12,11 @@ import (
 	"go.astrophena.name/plug/plugimpl"
 )
 
+// Default resource limits for [Limits].
 const (
-	// DefaultMaxFrameSize is the default frame size limit.
-	DefaultMaxFrameSize uint32 = 16 << 20
-	// DefaultMaxListElements is the default list element limit.
-	DefaultMaxListElements uint32 = 1 << 20
-	// DefaultMaxDecodeBytes is the default decoding allocation limit.
-	DefaultMaxDecodeBytes uint64 = plugimpl.DefaultMaxDecodeBytes
-	// DefaultMaxConcurrentCalls is the default call limit per connection.
+	DefaultMaxFrameSize       uint32 = plugimpl.DefaultMaxFrameSize
+	DefaultMaxListElements    uint32 = 1 << 20
+	DefaultMaxDecodeBytes     uint64 = plugimpl.DefaultMaxDecodeBytes
 	DefaultMaxConcurrentCalls uint32 = 100
 )
 
@@ -54,10 +51,9 @@ const (
 	StageAuthorize
 	StageEncodeResponse
 	StageWriteFrame
-	StageHandlerPanic
+	StageHandler
 )
 
-// String returns the stage name.
 func (s ErrorStage) String() string {
 	switch s {
 	case StageAuthenticate:
@@ -78,8 +74,8 @@ func (s ErrorStage) String() string {
 		return "encode_response"
 	case StageWriteFrame:
 		return "write_frame"
-	case StageHandlerPanic:
-		return "handler_panic"
+	case StageHandler:
+		return "handler"
 	default:
 		return fmt.Sprintf("stage(%d)", uint8(s))
 	}
@@ -135,7 +131,6 @@ const (
 	CallInternalError
 )
 
-// String returns the outcome name.
 func (o CallOutcome) String() string {
 	switch o {
 	case CallSucceeded:
@@ -170,8 +165,6 @@ type CallEvent struct {
 	Compressed bool
 	// CompressedSize is the compressed size in bytes, or zero if uncompressed.
 	CompressedSize int
-	// CompressionSavings counts bytes saved by compression.
-	CompressionSavings int
 
 	Outcome CallOutcome
 	// Err is the diagnostic error, if any.
@@ -182,7 +175,7 @@ type CallEvent struct {
 // Callbacks may run concurrently and must not block or modify their arguments.
 type CallObserver func(context.Context, CallEvent)
 
-func normalizeSchemaLimits(schema *Schema, limits Limits) (*Schema, Limits, error) {
+func prepareSchema(schema *Schema, limits Limits) (*Schema, Limits, error) {
 	if err := plugimpl.ValidateSchema(schema); err != nil {
 		return nil, Limits{}, err
 	}
@@ -198,8 +191,8 @@ func normalizeSchemaLimits(schema *Schema, limits Limits) (*Schema, Limits, erro
 	if limits.MaxConcurrentCalls == 0 {
 		limits.MaxConcurrentCalls = DefaultMaxConcurrentCalls
 	}
-	if limits.MaxFrameSize < minimumRequestFrameSize {
-		return nil, Limits{}, fmt.Errorf("plug: maximum frame size %d is smaller than request header size %d", limits.MaxFrameSize, minimumRequestFrameSize)
+	if limits.MaxFrameSize < minReqFrame {
+		return nil, Limits{}, fmt.Errorf("plug: maximum frame size %d is smaller than request header size %d", limits.MaxFrameSize, minReqFrame)
 	}
 	return plugimpl.CopySchema(schema), limits, nil
 }

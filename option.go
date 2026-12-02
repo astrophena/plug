@@ -13,5 +13,5 @@ type Option[T any] = plugimpl.Option[T]
 // Some returns an [Option] containing value.
 func Some[T any](value T) Option[T] { return plugimpl.Some(value) }
 
-// None returns an absent Option.
+// None returns an absent [Option].
 func None[T any]() Option[T] { return plugimpl.None[T]() }

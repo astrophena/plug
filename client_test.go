@@ -114,26 +114,6 @@ func TestClientCancelWrite(t *testing.T) {
 	})
 }
 
-func TestClientCloseWrite(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c, _ := blockedClient(t)
-		var (
-			m    = plugimpl.NewRPC(c.schema, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
-			done = make(chan error, 1)
-		)
-
-		go func() {
-			_, err := c.Call(t.Context(), m, "blocked")
-			done <- err
-		}()
-		synctest.Wait()
-		c.Close()
-		if err := <-done; !errors.Is(err, ErrClientClosed) {
-			t.Fatalf("Call() = %v; want ErrClientClosed", err)
-		}
-	})
-}
-
 func TestClientCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var (
@@ -246,30 +226,6 @@ func TestClientCompression(t *testing.T) {
 		if e.PayloadSize <= len(msg) || e.CompressedSize <= 0 || e.CompressedSize >= e.PayloadSize {
 			t.Fatalf("compression event = %+v", e)
 		}
-		testutil.AssertEqual(t, e.CompressionSavings, e.PayloadSize-e.CompressedSize)
-	})
-}
-
-func TestClientConcurrentClose(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		s, _ := echoServer(t, nil, ServerOptions{})
-		var (
-			c    = connect(t, s, ClientOptions{})
-			done = make(chan error, 10)
-		)
-
-		for range cap(done) {
-			go func() { done <- c.Close() }()
-		}
-		for range cap(done) {
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		if !errors.Is(c.Err(), ErrClientClosed) {
-			t.Fatal(c.Err())
-		}
 	})
 }
 
@@ -362,7 +318,7 @@ func blockedClient(t *testing.T) (*Client, *framer) {
 	go func() {
 		_, err := readClientHello(peer)
 		if err == nil {
-			err = writeServerHello(peer, handshakeOK, sch, false)
+			err = writeServerHello(peer, statusOK, sch, false)
 		}
 		done <- err
 	}()

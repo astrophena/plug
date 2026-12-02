@@ -15,10 +15,10 @@ import (
 )
 
 const (
-	minimumFrameSize        = 1 + 1
-	minimumRequestFrameSize = 1 + 1 + 4
-	maxRetainedBufferSize   = 64 * 1024
-	compressedFrameFlag     = 1 << 7
+	minFrame       = 1 + 1
+	minReqFrame    = 1 + 1 + 4
+	maxKeepBuf     = 64 * 1024
+	flagCompressed = 1 << 7
 )
 
 type frameKind uint8
@@ -55,8 +55,7 @@ type framer struct {
 	compress    bool
 	compression frameCompression
 
-	rcode [4]byte
-	rbuf  []byte
+	rbuf []byte
 
 	mu   sync.Mutex
 	werr error
@@ -89,12 +88,7 @@ func (f *framer) close() {
 	if f.werr == nil {
 		f.werr = io.ErrClosedPipe
 	}
-	if f.compression.decoder != nil {
-		f.compression.decoder.Close()
-		f.compression.decoder = nil
-	}
-	// EncodeAll is synchronous and does not start a streaming encoder.
-	f.compression.encoder = nil
+	f.compression.close()
 }
 
 type streamByteReader struct {
@@ -107,127 +101,91 @@ func (r *streamByteReader) ReadByte() (byte, error) {
 	return r.b[0], err
 }
 
-func readStreamUvarint(r io.Reader) (uint64, error) {
-	if br, ok := r.(io.ByteReader); ok {
-		return binary.ReadUvarint(br)
-	}
-	return binary.ReadUvarint(&streamByteReader{
-		r: r,
-	})
-}
-
-func readFrameUvarint(r io.ByteReader, n *uint64) (uint64, error) {
-	var v uint64
-	for i := range binary.MaxVarintLen64 {
-		if *n == 0 {
-			return 0, io.ErrUnexpectedEOF
-		}
-		b, err := r.ReadByte()
-		if err != nil {
-			return 0, err
-		}
-		*n--
-		if b < 0x80 {
-			if i == binary.MaxVarintLen64-1 && b > 1 {
-				return 0, fmt.Errorf("varint overflows 64 bits")
-			}
-			return v | uint64(b)<<uint(i*7), nil
-		}
-		v |= uint64(b&0x7f) << uint(i*7)
-	}
-	return 0, fmt.Errorf("varint overflows 64 bits")
-}
-
 func (f *framer) readFrame() (frame, error) {
 	n, err := binary.ReadUvarint(f.br)
 	if err != nil {
 		return frame{}, fmt.Errorf("plug: read frame size: %w", err)
 	}
-	if n < minimumFrameSize {
-		return frame{}, fmt.Errorf("plug: frame size %d is smaller than minimum %d", n, minimumFrameSize)
+	if n < minFrame {
+		return frame{}, fmt.Errorf("plug: frame size %d is smaller than minimum %d", n, minFrame)
 	}
 	if n > uint64(f.limits.MaxFrameSize) {
 		return frame{}, fmt.Errorf("plug: frame size %d exceeds maximum %d", n, f.limits.MaxFrameSize)
 	}
 
-	remaining := n
 	b, err := f.br.ReadByte()
 	if err != nil {
 		return frame{}, err
 	}
-	remaining--
-	compressed := b&compressedFrameFlag != 0
+	compressed := b&flagCompressed != 0
 	if compressed && !f.compress {
 		return frame{}, fmt.Errorf("plug: compressed frame was not negotiated")
 	}
-	kind := frameKind(b &^ compressedFrameFlag)
+	kind := frameKind(b &^ flagCompressed)
 	switch kind {
 	case frameRequest, frameResponse, frameApplicationError, frameProtocolError, frameCancel:
 	default:
 		return frame{}, fmt.Errorf("plug: invalid frame kind %d", kind)
 	}
-	id, err := readFrameUvarint(f.br, &remaining)
-	if err != nil {
-		return frame{}, fmt.Errorf("plug: read frame request ID: %w", err)
-	}
-	v := frame{
-		kind:      kind,
-		requestID: id,
-	}
 
-	switch v.kind {
-	case frameRequest, frameApplicationError:
-		if remaining < 4 {
-			return frame{}, io.ErrUnexpectedEOF
-		}
-		if _, err := io.ReadFull(f.r, f.rcode[:]); err != nil {
-			return frame{}, err
-		}
-		v.code = binary.LittleEndian.Uint32(f.rcode[:])
-		remaining -= 4
-	case frameProtocolError:
-		if remaining < 1 {
-			return frame{}, io.ErrUnexpectedEOF
-		}
-		code, err := f.br.ReadByte()
-		if err != nil {
-			return frame{}, err
-		}
-		v.code = uint32(code)
-		remaining--
-	case frameResponse, frameCancel:
-	}
+	var rest []byte
 	if compressed {
-		// Only the compressed input can be reused. Decoded bytes may outlive f.
-		f.rbuf = slices.Grow(f.rbuf[:0], int(remaining))[:int(remaining)]
-		v.payload = f.rbuf
+		// Only compressed input can be reused; decoded bytes may outlive f.
+		f.rbuf = slices.Grow(f.rbuf[:0], int(n-1))[:int(n-1)]
+		rest = f.rbuf
 		defer func() {
-			if cap(f.rbuf) > maxRetainedBufferSize {
+			if cap(f.rbuf) > maxKeepBuf {
 				f.rbuf = nil
 			}
 		}()
 	} else {
-		v.payload = make([]byte, int(remaining))
+		rest = make([]byte, int(n-1))
 	}
-	if _, err := io.ReadFull(f.r, v.payload); err != nil {
+	if _, err := io.ReadFull(f.r, rest); err != nil {
 		return frame{}, err
 	}
+
+	id, idLen := binary.Uvarint(rest)
+	if idLen == 0 {
+		return frame{}, fmt.Errorf("plug: read frame request ID: %w", io.ErrUnexpectedEOF)
+	}
+	if idLen < 0 {
+		return frame{}, fmt.Errorf("plug: read frame request ID: varint overflows 64 bits")
+	}
+	rest = rest[idLen:]
+
+	v := frame{
+		kind:      kind,
+		requestID: id,
+	}
+	switch v.kind {
+	case frameRequest, frameApplicationError:
+		if len(rest) < 4 {
+			return frame{}, io.ErrUnexpectedEOF
+		}
+		v.code = binary.LittleEndian.Uint32(rest)
+		rest = rest[4:]
+	case frameProtocolError:
+		if len(rest) < 1 {
+			return frame{}, io.ErrUnexpectedEOF
+		}
+		v.code = uint32(rest[0])
+		rest = rest[1:]
+	}
+
 	if compressed {
-		headerSize := n - remaining
-		v.payload, err = f.compression.decompress(v.payload, uint64(f.limits.MaxFrameSize)-headerSize)
+		headerSize := n - uint64(len(rest))
+		v.payload, err = f.compression.decompress(rest, uint64(f.limits.MaxFrameSize)-headerSize)
 		if err != nil {
 			return frame{}, err
 		}
+	} else {
+		v.payload = rest
 	}
 	return v, nil
 }
 
-func (f *framer) writeFrame(v frame) error {
-	_, err := f.writeFrameWithStats(v)
-	return err
-}
-
-func (f *framer) writeFrameWithStats(v frame) (payloadStats, error) {
+func (f *framer) writeFrame(v frame) (payloadStats, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -237,30 +195,32 @@ func (f *framer) writeFrameWithStats(v frame) (payloadStats, error) {
 		}, f.werr
 	}
 
-	stats, err := f.writeFrameLocked(v)
+	stats, err := f.writeLocked(v)
 	f.werr = err
 	return stats, err
 }
 
 func (f *framer) writeRequest(requestID uint64, methodID uint32, payload []byte) error {
-	return f.writeFrame(frame{
+	_, err := f.writeFrame(frame{
 		kind:      frameRequest,
 		requestID: requestID,
 		code:      methodID,
 		payload:   payload,
 	})
+	return err
 }
 
 func (f *framer) writeResponse(requestID uint64, payload []byte) error {
-	return f.writeFrame(frame{
+	_, err := f.writeFrame(frame{
 		kind:      frameResponse,
 		requestID: requestID,
 		payload:   payload,
 	})
+	return err
 }
 
 func (f *framer) writeResult(requestID uint64, kind frameKind, code uint32, payload []byte) (payloadStats, error) {
-	return f.writeFrameWithStats(frame{
+	return f.writeFrame(frame{
 		kind:      kind,
 		requestID: requestID,
 		code:      code,
@@ -269,22 +229,24 @@ func (f *framer) writeResult(requestID uint64, kind frameKind, code uint32, payl
 }
 
 func (f *framer) writeProtocolError(requestID uint64, code ErrorCode, message string) error {
-	return f.writeFrame(frame{
+	_, err := f.writeFrame(frame{
 		kind:      frameProtocolError,
 		requestID: requestID,
 		code:      uint32(code),
 		payload:   []byte(strings.ToValidUTF8(message, "")),
 	})
+	return err
 }
 
 func (f *framer) writeCancel(requestID uint64) error {
-	return f.writeFrame(frame{
+	_, err := f.writeFrame(frame{
 		kind:      frameCancel,
 		requestID: requestID,
 	})
+	return err
 }
 
-func (f *framer) writeFrameLocked(v frame) (payloadStats, error) {
+func (f *framer) writeLocked(v frame) (payloadStats, error) {
 	stats := payloadStats{
 		size: len(v.payload),
 	}
@@ -294,7 +256,7 @@ func (f *framer) writeFrameLocked(v frame) (payloadStats, error) {
 		codeSize = 4
 	case frameProtocolError:
 		if v.code > math.MaxUint8 {
-			return stats, fmt.Errorf("plug: core error code %d exceeds one byte", v.code)
+			return stats, fmt.Errorf("plug: protocol error code %d exceeds one byte", v.code)
 		}
 		codeSize = 1
 	case frameResponse, frameCancel:
@@ -322,7 +284,7 @@ func (f *framer) writeFrameLocked(v frame) (payloadStats, error) {
 			return stats, err
 		}
 		if len(f.cbuf) > 0 && len(f.cbuf) < len(payload) {
-			kind |= compressedFrameFlag
+			kind |= flagCompressed
 			payload = f.cbuf
 			stats.compressed = true
 			stats.compressedSize = len(payload)
@@ -332,10 +294,10 @@ func (f *framer) writeFrameLocked(v frame) (payloadStats, error) {
 
 	f.wbuf = f.wbuf[:0]
 	defer func() {
-		if cap(f.wbuf) > maxRetainedBufferSize {
+		if cap(f.wbuf) > maxKeepBuf {
 			f.wbuf = nil
 		}
-		if cap(f.cbuf) > maxRetainedBufferSize {
+		if cap(f.cbuf) > maxKeepBuf {
 			f.cbuf = nil
 		}
 	}()
@@ -350,19 +312,6 @@ func (f *framer) writeFrameLocked(v frame) (payloadStats, error) {
 	}
 	f.wbuf = append(f.wbuf, payload...)
 
-	return stats, writeAll(f.w, f.wbuf)
-}
-
-func writeAll(w io.Writer, p []byte) error {
-	for len(p) > 0 {
-		n, err := w.Write(p)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return io.ErrShortWrite
-		}
-		p = p[n:]
-	}
-	return nil
+	_, err := f.w.Write(f.wbuf)
+	return stats, err
 }

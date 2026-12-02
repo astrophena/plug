@@ -32,7 +32,7 @@ func TestRawBufferedRead(t *testing.T) {
 				if _, err := readClientHello(conn); err != nil {
 					return err
 				}
-				if err := writeServerHello(conn, handshakeOK, sch, false); err != nil {
+				if err := writeServerHello(conn, statusOK, sch, false); err != nil {
 					return err
 				}
 				fr, err := newFramer(nil, conn, Limits{
@@ -45,7 +45,8 @@ func TestRawBufferedRead(t *testing.T) {
 					return fmt.Errorf("method ID = %d; want %d", fr.code, m.ID())
 				}
 				// One write lets the framed reader read ahead into the raw stream.
-				return writeAll(conn, append([]byte{2, 2, 1}, "buffered"...))
+				_, err = conn.Write(append([]byte{2, 2, 1}, "buffered"...))
+				return err
 			}()
 		}()
 		raw, err := OpenRaw(t.Context(), peer, m, "", ClientOptions{})

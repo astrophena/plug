@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"io"
 	"math/rand"
 	"strings"
 	"testing"
@@ -81,14 +80,12 @@ func TestFrameEncoding(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var (
 				buf bytes.Buffer
-				w   = newFramer(shortWriter{
-					&buf,
-				}, nil, Limits{
+				w   = newFramer(&buf, nil, Limits{
 					MaxFrameSize: 1024,
 				}, false)
 			)
 
-			if err := w.writeFrame(tc.frame); err != nil {
+			if _, err := w.writeFrame(tc.frame); err != nil {
 				t.Fatal(err)
 			}
 			testutil.AssertEqual(t, buf.Bytes(), tc.wire)
@@ -113,7 +110,7 @@ func TestFrameValidation(t *testing.T) {
 		want string
 	}{
 		"too small": {
-			[]byte{minimumFrameSize - 1},
+			[]byte{minFrame - 1},
 			"smaller than minimum",
 		},
 		"over limit": {
@@ -151,7 +148,7 @@ func TestFrameCompression(t *testing.T) {
 	)
 	defer w.close()
 
-	stats, err := w.writeFrameWithStats(frame{
+	stats, err := w.writeFrame(frame{
 		kind:      frameRequest,
 		requestID: 1,
 		code:      2,
@@ -217,16 +214,17 @@ func TestFramePayloadOwnership(t *testing.T) {
 }
 
 func TestCompressedFrameSizeLimit(t *testing.T) {
-	f := newFramer(nil, nil, Limits{}, true)
-	defer f.close()
-	msg, err := f.compression.compress(nil, bytes.Repeat([]byte("a"), compressionThreshold))
-	if err != nil {
+	var buf bytes.Buffer
+	w := newFramer(&buf, nil, Limits{MaxFrameSize: 4096}, true)
+	defer w.close()
+	if err := w.writeResponse(1, bytes.Repeat([]byte("a"), 2048)); err != nil {
 		t.Fatal(err)
 	}
-	_, n := binary.Uvarint(msg)
-	big := append(binary.AppendUvarint(nil, 1025), msg[n:]...)
-	if _, err := f.compression.decompress(big, 1024); err == nil || !strings.Contains(err.Error(), "exceeds maximum") {
-		t.Fatalf("decompress() = %v; want size limit", err)
+
+	r := newFramer(nil, bytes.NewReader(buf.Bytes()), Limits{MaxFrameSize: 1024}, true)
+	defer r.close()
+	if _, err := r.readFrame(); err == nil || !strings.Contains(err.Error(), "exceeds maximum") {
+		t.Fatalf("readFrame() = %v; want size limit", err)
 	}
 }
 
@@ -255,17 +253,6 @@ func FuzzReadFrame(f *testing.F) {
 			MaxFrameSize: 1024,
 		}, false).readFrame()
 	})
-}
-
-type shortWriter struct {
-	io.Writer
-}
-
-func (w shortWriter) Write(p []byte) (int, error) {
-	if len(p) > 1 {
-		p = p[:1]
-	}
-	return w.Writer.Write(p)
 }
 
 type failingWriter struct {
