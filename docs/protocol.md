@@ -1,85 +1,44 @@
 # Plug protocol (version 1)
 
-Plug runs over a reliable, ordered byte stream, such as a Unix or TCP socket.
-The [schema specification](schema.md) defines service declarations.
-The [JSON export](schema-json.md) supplies resolved IDs and hashes
-for clients and tools that do not parse schemas.
-
-The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**,
-and **MAY** have the meanings defined by [RFC 2119].
-
-Encryption, credentials, retries, discovery, and connection pooling are outside the protocol.
-Version 1 has no framed streaming or server push.
-[HTTP bindings](http.md) expose a separate JSON interface.
+Plug runs over a reliable, ordered byte stream (such as a Unix or TCP socket).
+Encryption, credentials, retries, discovery, and pooling are outside the protocol, and version 1 has no framed streaming or server push.
+See [schema.md](schema.md) for declarations, [schema-json.md](schema-json.md) for resolved IDs and hashes, and [http.md](http.md) for JSON routes.
 
 ## Notation
 
 | Type       | Encoding                                                 |
 | ---------- | -------------------------------------------------------- |
-| `u8`       | One unsigned byte                                        |
+| `u8`       | Unsigned byte                                            |
 | `u32le`    | Four-byte unsigned integer, least-significant byte first |
-| `uvarint`  | Unsigned base-128 integer, up to 64 bits                 |
-| `varint`   | Signed integer mapped through ZigZag to `uvarint`        |
+| `uvarint`  | Unsigned base-128 LEB128 integer, up to 64 bits          |
+| `varint`   | Signed integer ZigZag-encoded to `uvarint`               |
 | `bytes[n]` | Exactly `n` bytes                                        |
 
-Lengths count bytes, not characters.
-Fields have no padding and immediately follow the preceding field.
+Lengths count bytes, not characters; fields have no padding.
+Encoders emit shortest-form `uvarint` (`0` → `00`, `127` → `7f`, `128` → `80 01`),
+and decoders must reject truncation and overflow (at most 10 bytes, tenth byte `00` or `01`).
+ZigZag maps `n ≥ 0` to `2n` and `n < 0` to `-2n-1` (`0`, `-1`, `1` → `00`, `01`, `02`) without signed overflow.
 
-### Variable-length integers
-
-A `uvarint` stores seven value bits per byte, least-significant group first.
-Bit 7 is set when another byte follows.
-Encoders use the shortest representation:
-`0` is `00`, `127` is `7f`, and `128` is `80 01`.
-A decoder MUST reject truncation and overflow:
-there are at most ten bytes, and the tenth byte, if present, is `00` or `01`.
-
-ZigZag maps a nonnegative signed integer `n` to `2*n`
-and a negative integer to `-2*n-1`.
-Thus `0`, `-1`, and `1` encode as `00`, `01`, and `02`.
-Implementations must handle these calculations without overflowing their signed integer type.
-
-Request IDs use the full unsigned 64-bit range.
-String and byte lengths, list counts, and record or constructor body lengths are unsigned 32-bit values,
-encoded as `uvarint`.
-A receiver's resource limits may impose smaller bounds.
+Request IDs are 64-bit unsigned integers.
+String/byte lengths, list counts, and record/sum body lengths are `u32` values encoded as `uvarint`; receivers may enforce smaller limits.
 
 ## Schema identity
 
-All identity text is encoded as UTF-8.
-Spaces shown below are single ASCII spaces.
-Type expressions use their schema spelling, without internal whitespace:
-`User`, `list<User>`, `string?`, or `list<list<u32>>?`.
-Named types retain their schema names; they are not expanded to their underlying types.
+All identity text is UTF-8 with single ASCII spaces.
+Type expressions have no spaces (`User`, `list<User>`, `string?`) and keep named types unexpanded.
 
 ### Compatibility family
 
-The family is the complete SHA-256 hash of:
-
-```text
-package name || 00 || decimal version
-```
-
-Here `00` is one NUL byte, not two text digits.
-The version has no leading zeros.
-No newline or terminator follows it.
+SHA-256 of `package name || 0x00 || decimal version` (no leading zeros, no trailing newline).
 
 ### Constructor and method IDs
 
-IDs use IEEE CRC-32:
-polynomial `0x04c11db7`, reflected polynomial `0xedb88320`,
-initial value `0xffffffff`, and final XOR `0xffffffff`.
+IEEE CRC-32 (`0x04c11db7`, reflected `0xedb88320`, init and final XOR `0xffffffff`):
 
-Start a constructor's text with `PACKAGE.CONSTRUCTOR`.
-Append ` name:TYPE` for each required field, in declaration order,
-then append ` = RESULT`.
+- **Constructor:** `PACKAGE.CONSTRUCTOR`, then ` name:TYPE` for each required field in order, then ` = RESULT`.
+- **Method:** `GROUP.METHOD`, then required fields, then ` -> RESPONSE`, and ` throws ERROR` if declared.
 
-Start a method's text with its qualified name, `GROUP.METHOD`.
-Append the required fields in the same way, then ` -> RESPONSE`.
-If it declares an error, append ` throws ERROR`.
-Names in capitals are placeholders for schema names and types.
-When there are no required fields, append no field text.
-For example:
+Examples (no trailing newline):
 
 ```text
 directory.user id:UserID name:string = User
@@ -87,85 +46,54 @@ directory.getUser id:UserID -> User throws LookupError
 greeting.greet name:string -> string
 ```
 
-ID text has no trailing newline.
-Only constructor names gain the package prefix;
-a method keeps its declared qualified name.
-Optional fields, access rules, HTTP bindings, and HTTP statuses do not participate.
-A schema is invalid if any two constructor or method IDs collide.
+Only constructors gain the package prefix; methods keep their qualified name.
+Optional fields, access rules, HTTP bindings, and HTTP statuses are excluded.
+Any ID collision makes the schema invalid.
 
 ### Exact fingerprint
 
-Build these normalized declaration lines:
+Build normalized lines:
 
-| Declaration | Identity text                                                                      |
-| ----------- | ---------------------------------------------------------------------------------- |
-| Package     | `package PACKAGE version VERSION`                                                  |
-| Permission  | `permission GROUP.NAME`                                                            |
-| Newtype     | `type PACKAGE.NAME = SCALAR`                                                       |
-| Constructor | Constructor ID text, with all fields and any nonzero ` httpStatus STATUS` appended |
-| Method      | Method ID text, with all fields, an access clause, and HTTP clauses                |
+| Declaration | Identity text                                                                    |
+| ----------- | -------------------------------------------------------------------------------- |
+| Package     | `package PACKAGE version VERSION`                                                |
+| Permission  | `permission GROUP.NAME`                                                          |
+| Newtype     | `type PACKAGE.NAME = SCALAR`                                                     |
+| Constructor | Constructor ID text, with all fields and any nonzero ` httpStatus STATUS`        |
+| Method      | Method ID text, with all fields, an access clause, and sorted HTTP clauses       |
 
-For methods, append ` public` or ` requires GROUP.PERMISSION` after any `throws` clause.
-An omitted access clause is normalized to ` public`.
-Then append each ` http VERB "PATH"` clause, sorted by verb and then unquoted path.
-Use [quoted paths](#quoted-paths) for the path text.
+For methods, append ` public` (default) or ` requires GROUP.PERMISSION` after any `throws` clause,
+then each ` http VERB "PATH"` sorted by verb, then unquoted path.
+Paths are quoted like Go's `strconv.Quote` (printable UTF-8 literal, `"` / `\` and ASCII controls escaped, lowercase hex).
 Version and status numbers use decimal without leading zeros.
 
-Keep the package line first.
-Sort every other line together in UTF-8 byte order,
-join the lines with one LF byte (`0a`), and hash them with SHA-256.
-There is no final newline.
-Documentation, categories, and standalone `type Name` documentation declarations contribute no lines.
-
-This input differs from [canonical source](schema.md#canonical-form).
-Hashing the formatted schema file produces the wrong fingerprint.
-
-### Quoted paths
-
-Canonical path strings match Go's `strconv.Quote`.
-Wrap the decoded path in double quotes and process it in order:
-
-- Escape `"` and `\` as `\"` and `\\`.
-- Use `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, and `\v` for those control characters.
-- Use `\xhh` for other ASCII controls, DEL, and each invalid UTF-8 byte.
-- Emit printable Unicode characters directly.
-  Printable means categories L, M, N, P, S, plus ASCII space.
-- Escape other code points as `\uhhhh` up to U+FFFF or `\Uhhhhhhhh` above it.
-
-Hexadecimal digits in escapes are lowercase.
-Do not normalize Unicode or replace printable characters with alternative escapes.
-
-Native handshakes use the first 16 bytes of each hash.
-Inspection and JSON exports carry all 32 bytes.
+Keep the package line first, sort all other lines by UTF-8 bytes, join with LF (`0a`), and hash with SHA-256 (no trailing newline).
+Documentation, categories, and `type Name` declarations are excluded; hashing the formatted schema source gives the wrong fingerprint.
+Native handshakes send the first 16 bytes of each hash; inspection and JSON export carry all 32 bytes.
 
 ## Connection handshake
 
-Every connection starts with a client hello and a server hello.
+Every connection begins with a client hello and a server hello.
 
 ### Client hello
 
-A client making calls MUST send a 38-byte call hello:
+A call connection sends 38 bytes:
 
 | Offset | Size | Field                                   |
 | -----: | ---: | --------------------------------------- |
 | 0      | 4    | ASCII `PLUG`                            |
-| 4      | 1    | Wire version, currently `1`             |
+| 4      | 1    | Wire version (`1`)                      |
 | 5      | 1    | Flags                                   |
 | 6      | 16   | Compatibility-family SHA-256 prefix     |
 | 22     | 16   | Exact-schema SHA-256 fingerprint prefix |
 
-Flag bit 0 requests inspection.
-Bit 1 requests an exact schema match.
-Bit 2 requests Zstandard frame compression.
-All other bits MUST be zero.
-
-An inspection hello is only six bytes long.
-It MUST set bit 0 and MUST NOT set bits 1 or 2.
-A call hello MUST NOT set bit 0.
+Flags: bit 0 requests inspection, bit 1 requests an exact schema match, bit 2 requests Zstandard compression; all other bits must be zero.
+Call hellos clear bit 0.
+Inspection hellos are 6 bytes long (no hash prefixes) with bit 0 set and bits 1 and 2 clear.
 
 ### Server hello
 
-The server first sends a status byte:
+The server replies with a status byte:
 
 | Status | Name                     | Meaning                             |
 | -----: | ------------------------ | ----------------------------------- |
@@ -174,131 +102,71 @@ The server first sends a status byte:
 | 2      | `SchemaMismatch`         | Schema did not match                |
 | 3      | `UnsupportedCompression` | Zstandard unavailable or disallowed |
 
-An `OK` response to a call hello ends after this byte.
-Framing starts with the next byte.
-
-Inspection responses and rejected calls append a server description:
+An `OK` reply to a call hello ends after this byte and framing begins immediately.
+Inspection replies and rejected calls append a server description and close the connection:
 
 ```text
 status:u8 version:u8 family:bytes[32] fingerprint:bytes[32]
 source_length:uvarint source:bytes[source_length]
 ```
 
-`version` is the server's wire version.
-`source` MUST be canonical UTF-8 schema text and MUST NOT exceed 16 MiB.
-After sending a description, the server MUST close the connection.
-Malformed hellos, such as an invalid magic or reserved flag, may be closed without a response.
+`version` is the server's wire version; `source` is the formatted UTF-8 schema (at most 16 MiB).
+Malformed hellos (bad magic or reserved flags) may be closed without a reply.
+Transport authentication applies to both call and inspection connections.
 
-For a call, the server compares the first 16 bytes of the family hashes.
-If either peer requires an exact match, it also compares the fingerprint prefixes.
-A mismatch produces `SchemaMismatch`.
-Family matching does not check whether schema changes are [compatible](schema.md#compatible-evolution).
-
-A server accepting bit 2 MUST enable Zstandard compression for the connection.
-Otherwise it MUST return `UnsupportedCompression`.
-Early version 1 servers reject this flag without a response;
-a client MAY reconnect without compression.
-No method call has been sent at that point.
+For calls, the server compares the 16-byte family prefixes, and also the fingerprint prefixes if either peer requires an exact match;
+a mismatch returns `SchemaMismatch`. Family matching does not verify [compatibility](schema.md#compatible-evolution).
+If the server accepts bit 2, both peers enable Zstandard compression; otherwise it returns `UnsupportedCompression`.
 
 ## Frames
 
-Each frame has a length prefix followed by a kind-specific body:
+Each frame has a byte-length prefix followed by its body:
 
 ```text
-+-------------+------+------------+----------------+---------+
-| frame size  | kind | request ID | optional code  | payload |
++-------------+------+------------+---------------+---------+
+| frame size  | kind | request ID | optional code | payload |
 |  uvarint    |  u8  |  uvarint   | 0, 1, or 4 B  |         |
-+-------------+------+------------+----------------+---------+
-              \________ frame size bytes __________/
++-------------+------+------------+---------------+---------+
+              \________ frame size bytes _________/
 ```
 
-`frame size` counts all bytes after the prefix.
-A receiver MUST reject frames larger than its configured limit.
-
-Request ID zero is reserved.
-Clients MUST use nonzero IDs and MUST NOT reuse an ID while its call is active.
-Responses may arrive in any order, but MUST use the corresponding request's ID.
+`frame size` counts all bytes after the prefix; receivers must reject frames above their configured limit.
 
 | Kind | Name               | Direction        | Code                | Payload        |
 | ---: | ------------------ | ---------------- | ------------------- | -------------- |
 | 1    | `Request`          | Client to server | Method `u32le`      | Request fields |
 | 2    | `Response`         | Server to client | None                | Response value |
 | 3    | `ApplicationError` | Server to client | Constructor `u32le` | Error fields   |
-| 4    | `ProtocolError`    | Server to client | Core error `u8`     | UTF-8 message  |
+| 4    | `ProtocolError`    | Server to client | Protocol error `u8` | UTF-8 message  |
 | 5    | `Cancel`           | Client to server | None                | Empty          |
 
-A peer MUST NOT send a kind in the wrong direction.
-A `Cancel` MUST have an empty payload.
-`Response` and `Cancel` have no code.
+Peers must not send a kind in the wrong direction, and `Cancel` must have an empty payload.
+Bit 7 of `kind` marks a compressed payload (forbidden unless compression was negotiated); the low 7 bits select the kind.
 
-Bit 7 of `kind` marks a compressed payload;
-the other seven bits select the kind.
-Bit 7 MUST be zero unless compression was accepted in the handshake.
+Request ID 0 is reserved.
+Clients may multiplex multiple active calls with distinct nonzero IDs; writes must stay frame-aligned, and responses may arrive out of order.
+Each call decodes the request, authorizes it when required, runs the handler, and replies with `Response`, `ApplicationError`, or `ProtocolError`.
+
+A client abandoning a call should send `Cancel`: the server cancels the handler and suppresses its reply.
+Cancellation is advisory (unknown or finished IDs are ignored, canceled handlers keep their concurrency slot until they return),
+and reusing a canceled ID must not let the old handler reply to the new call.
 
 ### Compression
 
-Only the payload is compressed.
-The kind, request ID, and code stay uncompressed.
-A compressed payload contains:
+Only the payload is compressed (`kind`, `request ID`, and `code` stay uncompressed):
 
 ```text
 decoded_size:uvarint zstandard_data
 ```
 
-`decoded_size` MUST be positive and equal the decompressed payload's byte length.
-Zstandard data MUST use [RFC 8878] with a window no larger than 1 MiB.
-Each payload is independent; compression state never crosses a frame boundary.
+`decoded_size` must be positive and match the decompressed length.
+Zstandard data must follow [RFC 8878] with a window of at most 1 MiB, independent per frame.
+Senders may leave any payload uncompressed.
+Receivers must reject invalid compressed data, size mismatches, or compressed/decompressed frames above their limit.
 
-A sender MAY leave a payload uncompressed.
-It SHOULD avoid compressing empty, small, or incompressible payloads.
-A receiver MUST reject invalid compressed data, a size mismatch,
-or a decoded frame exceeding its configured limit.
-The transmitted frame must also fit that limit.
+### Wire example
 
-### Frame example
-
-For the original [greeting service](intro.md), with no HTTP binding,
-the method ID is `0x54dee25b`.
-Calling `greeting.greet(name: "Ada")` as request 1 produces:
-
-```text
-0a 01 01 5b e2 de 54 03 41 64 61
-|  |  |  \_________/ |  \______/
-|  |  |    method   |    Ada
-|  |  |             +-- string byte length 3
-|  |  +---------------- request ID 1
-|  +------------------- Request
-+---------------------- ten body bytes
-```
-
-The successful `"Hello, Ada!"` response is:
-
-```text
-0e 02 01 0b 48 65 6c 6c 6f 2c 20 41 64 61 21
-|  |  |  |  \______________________________/
-|  |  |  |             Hello, Ada!
-|  |  |  +-- string byte length 11
-|  |  +----- request ID 1
-|  +-------- Response
-+----------- fourteen body bytes
-```
-
-### Example from a schema export
-
-The greeting method's ID input is:
-
-```text
-greeting.greet name:string -> string
-```
-
-Its fingerprint input is these two lines, without a final newline:
-
-```text
-package greeting version 1
-greeting.greet name:string -> string public
-```
-
-The resulting values are:
+For the [greeting service](intro.md) (`greeting.greet name:string -> string`):
 
 ```text
 family       e8a2564c6385458545099556c056eca38a8848cf59e4b774c49ace47c9ce7465
@@ -306,7 +174,7 @@ fingerprint  92f3c0f69028f948ec0909cf1d337f8bcc2596a132dd3af383e7412443e37adf
 method ID    54dee25b
 ```
 
-A call hello with no flags is:
+Call hello (no flags):
 
 ```text
 50 4c 55 47 01 00
@@ -314,40 +182,31 @@ e8 a2 56 4c 63 85 45 85 45 09 95 56 c0 56 ec a3
 92 f3 c0 f6 90 28 f9 48 ec 09 09 cf 1d 33 7f 8b
 ```
 
-Generate metadata from the tutorial's original schema:
+Request 1 (`greeting.greet(name: "Ada")`) and response (`"Hello, Ada!"`):
 
-```sh
-$ go tool plug generate -json -o greeting.json greeting/schema.plug
-```
+```text
+0a 01 01 5b e2 de 54 03 41 64 61
+|  |  |  \_________/ |  \______/
+|  |  |    method    |    Ada
+|  |  |              +-- string byte length 3
+|  |  +----------------- request ID 1
+|  +-------------------- Request
++----------------------- 10 body bytes
 
-This Python example obtains the same hello and request bytes without implementing the identity algorithms:
-
-```python
-import json
-import struct
-
-with open("greeting.json", encoding="utf-8") as f:
-    schema = json.load(f)
-
-if schema["format_version"] != 1 or schema["protocol_version"] != 1:
-    raise ValueError("unsupported Plug schema export")
-
-greet = next(m for m in schema["methods"] if m["name"] == "greeting.greet")
-hello = (
-    b"PLUG"
-    + bytes([schema["protocol_version"], 0])
-    + bytes.fromhex(schema["family"])[:16]
-    + bytes.fromhex(schema["fingerprint"])[:16]
-)
-request = bytes([10, 1, 1]) + struct.pack("<I", greet["id"]) + b"\x03Ada"
-print(hello.hex(), request.hex())
+0e 02 01 0b 48 65 6c 6c 6f 2c 20 41 64 61 21
+|  |  |  |  \______________________________/
+|  |  |  |             Hello, Ada!
+|  |  |  +-- string byte length 11
+|  |  +----- request ID 1
+|  +-------- Response
++----------- 14 body bytes
 ```
 
 ## Value encoding
 
 | Value        | Encoding                                                   |
 | ------------ | ---------------------------------------------------------- |
-| `bool`       | `00` for false or `01` for true                            |
+| `bool`       | `00` (false) or `01` (true)                                |
 | `i32`, `i64` | ZigZag `varint`                                            |
 | `u32`, `u64` | `uvarint`                                                  |
 | `f64`        | Eight-byte IEEE 754 binary64, little-endian                |
@@ -356,55 +215,18 @@ print(hello.hex(), request.hex())
 | `void`       | Empty                                                      |
 | `T?`         | Boolean presence byte, then `T` when present               |
 | `list<T>`    | Element count as `uvarint`, then each element              |
-| Newtype      | Its underlying scalar                                      |
+| Newtype      | Underlying scalar                                          |
 | Record       | Body length as `uvarint`, then fields                      |
 | Sum          | Constructor `u32le`, body length as `uvarint`, then fields |
 
-Values MUST fit their declared integer ranges.
-For records and sums, the body length counts only the encoded fields.
-
-A request encodes its fields directly;
-the frame supplies the method ID and payload boundary.
-An application error also encodes fields directly;
-the frame supplies the constructor ID and payload boundary.
-Neither has an additional body-length prefix.
+Integers must fit their declared ranges. For records and sums, body length counts only the encoded fields.
+Requests and declared errors encode fields directly without a body-length prefix because the frame already carries the ID and payload boundary.
 
 Fields follow declaration order.
-An encoder MAY omit absent optional fields at the end of a value.
-For an absent field followed by a present field, it MUST emit the false presence byte.
-A decoder MUST treat a missing optional tail as absent
-and MUST skip unknown bytes at the end of a request, record body, sum body, or application error.
-Bytes outside those extension boundaries are not valid padding.
-
-An unknown constructor of a known sum MUST retain its ID and uninterpreted body,
-so an older peer can receive and return values added by a compatible schema.
-For sum error types, unknown constructors likewise retain the frame's constructor ID and error payload.
-
-A decoder MUST reject truncation, invalid boolean tags, invalid UTF-8,
-integer overflow, and values exceeding its resource limits.
-Limits are local; the protocol does not negotiate them.
-
-The Go runtime defaults to a 16 MiB maximum frame,
-1,048,576 decoded list elements per payload,
-and a 64 MiB decoding allocation budget excluding frame buffers.
-Its list limit also bounds each encoded list.
-See [Limits](https://pkg.go.dev/go.astrophena.name/plug#Limits) for configuration.
-
-## Calls
-
-Clients MAY have several requests active on a connection.
-Writes MUST remain frame-aligned.
-Servers MAY execute calls concurrently and return responses out of order.
-
-The server decodes the request, authorizes it when required, and runs the handler.
-It returns a `Response`, `ApplicationError`, or `ProtocolError`.
-
-A client abandoning a call SHOULD send `Cancel`.
-The server MUST cancel the matching call and suppress a later response.
-Cancellation is advisory: a handler may take time to stop.
-An unknown or completed ID in `Cancel` MAY be ignored.
-Canceled handlers count toward the concurrency limit until they return.
-Reusing a canceled ID does not permit the old handler to send a response for the new call.
+Encoders may omit absent trailing optional fields, but must emit `00` for an absent field followed by a present one.
+Decoders must treat a missing optional tail as absent and skip unknown trailing bytes at the end of a request, record, sum, or declared error; trailing bytes anywhere else are invalid.
+Unknown sum constructors (including sum errors) must keep their ID and raw body so older peers can round-trip values from newer schemas.
+Decoders must reject truncation, invalid booleans, invalid UTF-8, integer overflow, and values above local limits.
 
 ## Errors
 
@@ -416,31 +238,14 @@ Reusing a canceled ID does not permit the old handler to send a response for the
 | 4    | `PermissionDenied` | Principal is not permitted         |
 | 5    | `Unimplemented`    | Method ID is unknown               |
 
-An unknown method SHOULD produce `Unimplemented` without closing the connection.
-A declared handler error MUST produce `ApplicationError`.
-Other handler failures and panics produce `Internal`.
-
-When a malformed request can be identified,
-a server SHOULD send `BadRequest` before closing the connection.
-A peer MUST close after invalid framing, an invalid response payload, or an I/O error.
-Closing fails every active call.
-
-Credentials are not Plug messages.
-A server derives a principal from the transport
-and authorizes restricted methods after decoding their requests.
-
-## Inspection
-
-Inspection uses the six-byte hello and does not enter frame mode.
-A server supporting the requested wire version MUST return `OK` and its description, then close.
-
-Inspection exposes the complete hashes and canonical schema without generated client bindings.
-Transport authentication still applies.
+Unknown methods return `Unimplemented` without closing the connection.
+Declared handler errors return `ApplicationError`; other handler errors and panics return `Internal`.
+When a malformed request can be identified, the server sends `BadRequest` before closing the connection.
+Peers must close on invalid framing, invalid responses, or I/O errors, failing all active calls.
 
 ## Raw connection takeover
 
-A raw method MUST use a fresh call connection and be its first request.
-No other call may be active.
+A raw method must be the first and only request on a fresh call connection:
 
 ```text
 Client                                      Server
@@ -451,26 +256,17 @@ Client                                      Server
   |<========== application bytes ===========>|
 ```
 
-Before accepting, the server MAY return an application or protocol error.
-Acceptance is an empty `Response`.
-After that complete frame, both peers MUST stop framing and treat subsequent bytes as application data.
-
-Plug compression ends with framing.
-After takeover, Plug defines no message boundaries, cancellation frames, or error format.
-Closing the stream is the only protocol-independent termination.
+Before accepting, the server may return a declared or protocol error.
+After sending the empty `Response`, both peers leave framing and compression behind and exchange raw application bytes until the stream closes.
 
 ## WebSocket transport
 
-WebSocket carries the entire Plug stream, including the handshake and raw takeover.
-Peers MUST use binary messages and concatenate their payloads.
-Plug frames MAY span messages or share a message.
-Text messages are rejected.
-WebSocket ping and pong frames are outside the Plug stream.
+WebSocket carries the full Plug stream (handshake, frames, and raw takeover) in concatenated binary messages.
+Plug frames may span messages or share a message; text messages are rejected, and ping/pong frames are outside the Plug stream.
+Raw stream readers over WebSocket must keep reading so ping/pong control frames are handled.
 
-Native HTTP Upgrade sends an HTTP/1.1 `GET` with `Connection: Upgrade` and `Upgrade: plug`.
-The server accepts with `101 Switching Protocols` and the same two headers;
-the upgraded connection then carries the Plug byte stream.
-See [HTTP](http.md#native-plug-over-http) for adapter usage.
+Native HTTP Upgrade sends an HTTP/1.1 `GET` with `Connection: Upgrade` and `Upgrade: plug`;
+the server replies with `101 Switching Protocols` and the same headers, then runs the Plug stream on the upgraded connection.
+See [HTTP](http.md#native-plug-over-http) for Go usage.
 
-[RFC 2119]: https://www.rfc-editor.org/rfc/rfc2119
 [RFC 8878]: https://www.rfc-editor.org/rfc/rfc8878.html

@@ -1,11 +1,8 @@
 # Using Plug
 
-This guide builds a service that takes a name and returns a greeting.
-Plug generates its Go types, handler registrations, and client from a schema.
+This guide builds and calls a Go service that greets callers by name.
 
 ## Set up
-
-In a new directory, create a module and add the generator:
 
 ```sh
 $ go mod init example.com/greeting
@@ -15,7 +12,7 @@ $ mkdir -p greeting cmd/server cmd/client
 
 ## Define and generate the service
 
-Save this as `greeting/schema.plug`:
+Save `greeting/schema.plug`:
 
 ```plug
 // greeting greets callers by name.
@@ -28,10 +25,7 @@ greeting.greet
 -> string public
 ```
 
-The method takes a string named `name` and returns a string.
-`public` means it requires no method permission.
-
-Save this as `greeting/generate.go`:
+Save `greeting/generate.go`:
 
 ```go
 package greeting
@@ -39,20 +33,17 @@ package greeting
 //go:generate go tool plug generate -o greeting_plug.go schema.plug
 ```
 
-Generate the bindings from the module root:
+Generate the bindings (`Schema`, `Handlers`, and `Client`):
 
 ```sh
 $ go generate ./greeting
 ```
 
-The generated file contains `Schema`, `Handlers`, and `Client`.
-Commit it with the schema.
-Regenerate it whenever the schema or Plug version changes.
+Commit the generated file with the schema and regenerate it whenever the schema or Plug version changes.
 
 ## Run the server
 
-Create a server, register the generated handlers, and serve a listener.
-Save this as `cmd/server/main.go`:
+Save `cmd/server/main.go`:
 
 ```go
 package main
@@ -89,22 +80,12 @@ func main() {
 }
 ```
 
-`Serve` takes ownership of the listener and accepted connections.
-Register all handlers before serving;
-the first serve or local invocation seals registration.
-
-Start the server from the module root:
-
-```sh
-$ go run ./cmd/server
-```
+Register all handlers before serving; the first `Serve` or local call seals registration.
+Start the server with `go run ./cmd/server`.
 
 ## Call it
 
-`plug.Dial` connects and performs the schema handshake.
-Wrap the returned client with `greeting.NewClient` to call the generated methods.
-
-Save this as `cmd/client/main.go`:
+Save `cmd/client/main.go`:
 
 ```go
 package main
@@ -134,64 +115,23 @@ func main() {
 }
 ```
 
-Run the client in another terminal:
+Run it in another terminal:
 
 ```sh
 $ go run ./cmd/client
 Hello, Ada!
 ```
 
-Stop the server with Ctrl-C.
+## Cancellation, shutdown, and access
 
-## Cancellation and shutdown
+A `Client` multiplexes concurrent calls over one connection.
+Canceling a call context stops waiting and asks the server to cancel the handler;
+canceled handlers hold their concurrency slot until they return.
 
-Clients can make concurrent calls over the same connection.
-Import `time` and give a call a deadline by deriving its context:
+Cancel the context passed to `Serve` to close the listener and its connections,
+or call `Server.Shutdown` to reject new calls, cancel active binary calls, and wait for handlers to return.
+For JSON routes, derive HTTP request contexts from `Server.Context()` (see [HTTP](http.md)).
 
-```go
-ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-defer cancel()
-
-msg, err := greeting.NewClient(c).Greet(ctx, greeting.GreetRequest{Name: "Ada"})
-```
-
-Canceling the context stops waiting and requests cancellation on the server.
-Handlers should observe their context;
-a canceled handler occupies its concurrency slot until it returns.
-
-Pass a cancelable context to `Serve` to control the server's lifetime.
-Canceling it closes the listener and its connections.
-Call `Server.Shutdown` with a fresh, bounded context to reject new calls,
-cancel active binary calls, and wait for handlers to return.
-`Shutdown` does not close the listener itself.
-
-HTTP servers and Upgrade adapters have their own shutdown methods.
-For JSON routes, derive HTTP request contexts from `Server.Context()`
-so Plug shutdown also cancels their handlers.
-The [HTTP guide](http.md) shows the wiring.
-
-## Authentication and permissions
-
-Authentication identifies a caller; authorization checks whether it may call a method.
-For native connections, `ServerOptions.Security.Authenticate` derives a `Principal`
-from the connection before the handshake, including inspection.
-A configured authenticator may reject a connection even when every method is public.
-
-To restrict the greeting, declare `permission greeting.use`,
-replace `public` with `requires greeting.use`, and regenerate the bindings.
-Configure `Security.Authenticate` to identify callers
-and `Security.Authorize` to check that permission against the principal and request.
-A restricted method requires a principal and an authorizer.
-`public` skips this method-level check.
-
-HTTP adapters can identify callers from the HTTP request or its context.
-They use the same Plug authorizer for restricted methods.
-See the [Go example](https://pkg.go.dev/go.astrophena.name/plug#example-NewServer)
-and [HTTP authentication](http.md#json-routes) for the APIs.
-
-## Next steps
-
-- Use [Purl](purl.md) to call a service without generated client code.
-- Add [HTTP routes or an Upgrade endpoint](http.md).
-- Read the [schema specification](schema.md) for types, declared errors, and compatible updates.
-- See the [Go API](https://pkg.go.dev/go.astrophena.name/plug) for limits, raw streams, and local invocation.
+To restrict a method, declare a permission in the schema and replace `public` with `requires <permission>`.
+Configure `ServerOptions.Security.Authenticate` (which runs before the handshake, including inspection) and `Security.Authorize` to enforce it.
+See the [Go API](https://pkg.go.dev/go.astrophena.name/plug) for limits, raw streams, local calls, and security examples.

@@ -1,17 +1,13 @@
 # Purl and PlugScript
 
-Purl reads a server's schema and calls its methods.
-PlugScript is the expression language used at the prompt and in `.purl` files.
-
-Install Purl as described in the [README](../README.md#tools).
-With the server from [Using Plug](intro.md) running:
+Purl inspects a running Plug server and calls its methods.
+PlugScript is the expression language used at the prompt and in `.purl` scripts.
 
 ```sh
 $ purl 127.0.0.1:9000
 ```
 
-Enter a method name to read its documentation.
-Add parentheses and named arguments to call it:
+Enter a method name to read its docs, or add named arguments to call it:
 
 ```purl
 greeting.greet
@@ -19,52 +15,21 @@ greeting.greet(name: "Ada")
 ```
 
 Tab completes methods and arguments without making calls.
-Use `:help` to explore the API and builtins;
-`purl -help` lists endpoints, flags, keyboard controls, paging, and history settings.
+Use `:help` for methods, types, and builtins; `purl -help` lists endpoints, flags, paging, and history settings.
 Raw methods are not supported.
 
-After detecting a lost connection, Purl reconnects before the next call.
-The server must still have the same schema.
-A failed call is never retried automatically;
-it may already have changed server state.
+After a lost connection, Purl reconnects before the next call if the server's schema still matches.
+Failed calls are never retried automatically.
 
-## Values
+## Expressions
 
-PlugScript has strings, booleans, integers, floats, nil, lists, and records:
+PlugScript has strings (`"hello"`), booleans, arbitrary-precision integers, floats, `nil` (alias `null`), lists (`[1, 2]`), and records (`{name: "Ada"}`).
+Index lists from 0 (`xs[0]`) and read record fields with `.name` or `["name"]`.
+Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), short-circuiting booleans (`&& || !`), and `//` or `/* ... */` comments work as usual.
 
-```purl
-"hello"
-true
-42
-2.5
-nil
-[1, 2, 3]
-{name: "Ada", active: true}
-```
+## Bindings and functions
 
-`null` is an alias for `nil`.
-Lists use zero-based indexes.
-Read record fields with a dot or string index:
-
-```purl
-let names = ["Ada", "Bob"]
-names[0] // "Ada"
-let person = {name: "Ada", active: true}
-person.name // "Ada"
-person["name"] // "Ada"
-```
-
-Arithmetic uses `+`, `-`, `*`, `/`, and `%`.
-Compare values with `==`, `!=`, `<`, `<=`, `>`, and `>=`.
-Boolean operators are `&&`, `||`, and `!`;
-`&&` and `||` stop when the result is known.
-Integers stay exact beyond machine integer sizes.
-Comments use `//` or `/* ... */`.
-
-## Bindings
-
-`let` names an expression without evaluating it.
-The first use evaluates it and saves the result:
+`let` binds a lazy expression: the first use evaluates it and caches the result (or error, including cancellation):
 
 ```purl
 let message = greeting.greet(name: "Ada")
@@ -72,110 +37,54 @@ message
 message | count
 ```
 
-Reading `message` makes one RPC call.
-`message | count` counts the characters in the saved string.
-Side effects happen on first use, and errors are saved too, including cancellation.
-Rebind the expression to try again.
+Rebind the name to retry; rebinding does not affect earlier bindings that captured the previous value.
 
-Rebinding a name does not change existing bindings:
-
-```purl
-let x = 1
-let saved = x
-let x = 2
-saved // 1
-```
-
-`saved` uses `x` from its defining scope.
-
-## Functions
-
-Define functions with `=>`.
-Each call evaluates the body:
-
-```purl
-let twice = x => x * 2
-twice(3) // 6
-let add = (a, b) => a + b
-add(2, 3) // 5
-```
-
-Use a function when each use should make a fresh RPC call:
+Use `=>` functions when each call should run fresh:
 
 ```purl
 let refresh = () => greeting.greet(name: "Ada")
-refresh()
-refresh()
+let double = x => x * 2
+let add = (a, b) => a + b
 ```
 
-Functions retain their defining scope.
-Recursion needs an explicit self argument:
-
-```purl
-let done = (self, n) => n == 0 || self(self, n - 1)
-done(done, 1024)
-```
-
-Tail calls reuse the evaluator's stack and can exceed the usual 256-level evaluation limit.
-Timeouts and Ctrl-C still stop evaluation.
+Functions capture their defining scope.
+Tail calls reuse the evaluator stack and can exceed the 256-level nesting limit (timeouts and Ctrl-C still apply).
 
 ## Pipelines and builtins
 
-`x | f(y)` means `f(x, y)`.
-Omit parentheses when there are no other arguments:
+`x | f(y)` means `f(x, y)`; omit parentheses when there are no extra arguments:
 
 ```purl
 let rows = [{name: "Ada", size: 3}, {name: "Bob", size: 5}]
-rows | filter(r => r.size > 3) | map(r => r.name)
+rows | filter(r => r.size > 3) | map(r => r.name) // ["Bob"]
 rows | sortBy(r => r.name) | take(1)
 rows | map(r => r.size) | sum
 rows | count
 ```
 
-The first pipeline returns `["Bob"]`.
-Pipelines pass complete values;
-they do not stream results or fetch more pages.
-
 Arguments are evaluated before the function runs.
+Pipelines pass complete values; they do not stream or paginate.
 Use `:help NAME` for a builtin's arguments and behavior.
 
-## Results
+## Results and scripts
 
-`_` holds the complete last successful result.
-Save it before another successful expression replaces it:
+`_` holds the last successful result (`let saved = _` keeps it before the next command replaces it).
 
-```purl
-rows
-let result = _
-result[0].name
-```
+At the prompt, lists of similarly shaped records render as tables (with a `#` index column) when they fit;
+long cells may be truncated, so use `_[0]` or a saved variable for the full value.
+Long output uses a pager, and timestamps show relative times; display formatting never changes underlying values.
 
-The prompt displays lists of similarly shaped records as tables when they fit.
-The `#` column is the list index.
-Long cells may be shortened;
-use `_[0]` or a saved result to read a full row.
-Different record shapes or a narrow terminal produce ordinary records instead.
-
-Long output uses a pager.
-Without one, large results are shortened.
-Timestamps include relative times such as "3 hours ago".
-These display choices leave values unchanged and make no RPC calls.
-
-## Scripts
-
-Save this as `greet.purl`:
+Save expressions in a `.purl` file and run with flags before the endpoint:
 
 ```purl
 let names = ["Ada", "Bob"]
 names | map(name => greeting.greet(name: name))
 ```
 
-Run it with flags before the endpoint:
-
 ```sh
 $ purl -f greet.purl 127.0.0.1:9000
 $ purl -json -f greet.purl 127.0.0.1:9000
 ```
 
-Scripts stop at the first error and print values without tables or a pager.
-`-json` writes complete JSON, using `null` for nil and omitting colors and relative times.
+Scripts stop at the first error and print without tables or a pager.
+`-json` prints complete JSON with `null` for `nil` and no colors or relative times.

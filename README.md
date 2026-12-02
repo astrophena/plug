@@ -32,7 +32,7 @@ Use `plug -help` and `purl -help` for command usage.
 
 ## Tools
 
-Install the generator and [Purl](https://go.astrophena.name/plug/cmd/purl):
+Install the generator and [Purl](docs/purl.md):
 
 ```sh
 $ go install go.astrophena.name/plug/cmd/plug@latest
