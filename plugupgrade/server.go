@@ -28,8 +28,8 @@ const protocolName = "plug"
 
 // Options configures an HTTP upgrade server.
 type Options struct {
-	// Authenticate derives a principal before upgrading the request.
-	// If nil, the request's context supplies the principal.
+	// Authenticate identifies the caller before upgrading the request.
+	// If nil, the request's context provides the principal.
 	Authenticate func(*http.Request) (plug.Principal, error)
 
 	// WriteError handles authentication failures.
@@ -59,7 +59,7 @@ func (s *Server) IsActive() bool {
 	return len(s.conns) != 0
 }
 
-// NewServer seals server and returns an HTTP upgrade adapter.
+// NewServer seals server and returns an HTTP upgrade server.
 func NewServer(server *plug.Server, opts Options) (*Server, error) {
 	if server == nil {
 		return nil, errors.New("plugupgrade: Plug server is nil")
@@ -168,10 +168,7 @@ func hijack(w http.ResponseWriter) (net.Conn, *bufio.Writer) {
 	if err != nil {
 		return nil, nil
 	}
-	c := &bufferedConn{
-		Conn:   conn,
-		reader: rw.Reader,
-	}
+	c := wrapBufferedConn(conn, rw.Reader)
 	if err := c.SetDeadline(time.Time{}); err != nil {
 		c.Close()
 		return nil, nil

@@ -86,22 +86,11 @@ func TestKeepAlive(t *testing.T) {
 
 func TestWebSocketClose(t *testing.T) {
 	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		defer conn.CloseNow()
-		<-conn.CloseRead(r.Context()).Done()
-	}))
-	defer srv.Close()
-	conn, err := new(Dialer).DialContext(t.Context(), strings.Replace(srv.URL, "http", "ws", 1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	ws, peer := wsPair(t, nil)
+	defer peer.CloseNow()
+	c := newWSConn(t.Context(), ws)
 	for range 2 {
-		if err := conn.Close(); err != nil {
+		if err := c.Close(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -153,7 +142,7 @@ func TestWebSocketAuth(t *testing.T) {
 	}
 	web := httptest.NewServer(upgrade)
 	defer web.Close()
-	addr := strings.Replace(web.URL, "http", "ws", 1) + "/plug?profile=test"
+	addr := wsURL(web.URL) + "/plug?profile=test"
 	if _, err := new(Dialer).DialContext(t.Context(), addr); err == nil || !strings.Contains(err.Error(), "denied") {
 		t.Fatalf("unauthenticated DialContext() = %v; want denied", err)
 	}
@@ -174,7 +163,7 @@ func TestWebSocketRejected(t *testing.T) {
 	upgrade := newUpgrade(t, service(t))
 	srv := httptest.NewServer(upgrade)
 	defer srv.Close()
-	addr := strings.Replace(srv.URL, "http", "ws", 1) + "/plug"
+	addr := wsURL(srv.URL) + "/plug"
 	d := &Dialer{
 		Header: http.Header{"Origin": {"https://other.example"}},
 	}

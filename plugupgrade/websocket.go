@@ -8,11 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -25,11 +23,7 @@ const (
 
 func (d *Dialer) dialWS(ctx context.Context, target *url.URL) (net.Conn, error) {
 	// Proxy selection uses HTTP schemes for both transports.
-	if target.Scheme == "wss" {
-		target.Scheme = "https"
-	} else {
-		target.Scheme = "http"
-	}
+	target.Scheme = httpScheme(target.Scheme)
 
 	tr := &http.Transport{
 		// Bind proxy CONNECT to ctx; http.Transport detaches its dial context.
@@ -52,9 +46,7 @@ func (d *Dialer) dialWS(ctx context.Context, target *url.URL) (net.Conn, error) 
 	})
 	if err != nil {
 		if resp != nil && resp.Body != nil {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if detail := strings.TrimSpace(string(body)); detail != "" {
+			if detail, _ := readErrorBody(resp.Body); detail != "" {
 				err = fmt.Errorf("%w: %s", err, detail)
 			}
 		}

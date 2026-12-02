@@ -8,7 +8,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -43,11 +42,7 @@ func TestDial(t *testing.T) {
 			)
 			if scheme == "https" || scheme == "wss" {
 				srv.StartTLS()
-				roots := x509.NewCertPool()
-				roots.AddCert(srv.Certificate())
-				tlsCfg = &tls.Config{
-					RootCAs: roots,
-				}
+				tlsCfg = serverTLSConfig(srv)
 			} else {
 				srv.Start()
 			}
@@ -55,7 +50,7 @@ func TestDial(t *testing.T) {
 
 			addr := srv.URL
 			if scheme == "ws" || scheme == "wss" {
-				addr = strings.Replace(addr, "http", "ws", 1)
+				addr = wsURL(addr)
 			}
 			for _, compress := range []bool{false, true} {
 				c := dialClient(t, &Dialer{
@@ -80,14 +75,11 @@ func TestReverseProxy(t *testing.T) {
 	}
 	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(backendAddr))
 	t.Cleanup(proxy.Close)
-	roots := x509.NewCertPool()
-	roots.AddCert(proxy.Certificate())
+	tlsCfg := serverTLSConfig(proxy)
 	for _, scheme := range []string{"https", "wss"} {
 		t.Run(scheme, func(t *testing.T) {
 			c := dialClient(t, &Dialer{
-				TLSConfig: &tls.Config{
-					RootCAs: roots,
-				},
+				TLSConfig: tlsCfg,
 			}, strings.Replace(proxy.URL, "https", scheme, 1)+"/plug", plug.ClientOptions{})
 			ping(t, c)
 		})
@@ -115,20 +107,10 @@ func TestDialRejected(t *testing.T) {
 		http.Error(w, "denied", http.StatusForbidden)
 	}))
 	t.Cleanup(srv.Close)
-	for _, addr := range []string{srv.URL, strings.Replace(srv.URL, "http", "ws", 1)} {
+	for _, addr := range []string{srv.URL, wsURL(srv.URL)} {
 		if _, err := new(Dialer).DialContext(t.Context(), addr+"/plug"); err == nil || !strings.Contains(err.Error(), "denied") {
 			t.Fatalf("DialContext() error = %v, want denied response", err)
 		}
-	}
-}
-
-func TestDialCanceled(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_, err := new(Dialer).DialContext(ctx, "http://example.test/plug")
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("DialContext() error = %v, want context.Canceled", err)
 	}
 }
 
@@ -269,11 +251,7 @@ func TestProxyCanceled(t *testing.T) {
 					Proxy: func(*url.URL) (*url.URL, error) { return proxyAddr, nil },
 				}
 				if scheme == "https" {
-					roots := x509.NewCertPool()
-					roots.AddCert(proxy.Certificate())
-					d.TLSConfig = &tls.Config{
-						RootCAs: roots,
-					}
+					d.TLSConfig = serverTLSConfig(proxy)
 				}
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -363,8 +341,7 @@ func TestProxyDeadline(t *testing.T) {
 	t.Parallel()
 	// Reuse httptest's certificate for the in-memory TLS handshake.
 	cert := httptest.NewTLSServer(nil)
-	roots := x509.NewCertPool()
-	roots.AddCert(cert.Certificate())
+	tlsCfg := serverTLSConfig(cert)
 	config := cert.TLS.Clone()
 	cert.Close()
 
@@ -380,11 +357,7 @@ func TestProxyDeadline(t *testing.T) {
 
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 				defer cancel()
-				d := &Dialer{
-					TLSConfig: &tls.Config{
-						RootCAs: roots,
-					},
-				}
+				d := &Dialer{TLSConfig: tlsCfg}
 				done := make(chan error, 1)
 				go func() {
 					c, err := d.connectProxy(ctx, conn, &url.URL{

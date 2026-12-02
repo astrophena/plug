@@ -17,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/net/proxy"
@@ -27,7 +26,7 @@ const maximumErrorBody = 64 << 10
 
 // Dialer opens Plug connections over HTTP Upgrade or WebSocket.
 type Dialer struct {
-	// Header supplies request headers.
+	// Header sets request headers.
 	// Required handshake values take precedence.
 	Header http.Header
 
@@ -40,7 +39,7 @@ type Dialer struct {
 	// Nil uses [ProxyFromEnvironment].
 	Proxy func(*url.URL) (*url.URL, error)
 
-	// TLSConfig supplies TLS settings, cloned and restricted to HTTP/1.1.
+	// TLSConfig sets TLS settings, cloned and restricted to HTTP/1.1.
 	TLSConfig *tls.Config
 }
 
@@ -80,19 +79,13 @@ func (d *Dialer) DialContext(ctx context.Context, endpoint string) (result net.C
 	baseConn := conn
 	stopCancel := context.AfterFunc(ctx, func() { baseConn.Close() })
 	defer stopCancel()
-	if deadline, ok := ctx.Deadline(); ok {
-		if err := conn.SetDeadline(deadline); err != nil {
-			return nil, fmt.Errorf("plugupgrade: set handshake deadline: %w", err)
-		}
-	}
 
 	if target.Scheme == "https" {
-		cfg := d.tlsConfig(target.Hostname())
-		tc := tls.Client(conn, cfg)
-		if err := tc.HandshakeContext(ctx); err != nil {
-			return nil, fmt.Errorf("plugupgrade: TLS handshake: %w", err)
+		tlsConn, err := d.upgradeTLS(ctx, conn, target.Hostname(), "TLS handshake")
+		if err != nil {
+			return nil, err
 		}
-		conn = tc
+		conn = tlsConn
 	}
 
 	req := &http.Request{
@@ -119,22 +112,14 @@ func (d *Dialer) DialContext(ctx context.Context, endpoint string) (result net.C
 		return nil, fmt.Errorf("plugupgrade: read upgrade response: %w", err)
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		message, readErr := io.ReadAll(io.LimitReader(resp.Body, maximumErrorBody+1))
-		closeErr := resp.Body.Close()
-		if readErr != nil {
-			return nil, errors.Join(
-				fmt.Errorf("plugupgrade: server rejected upgrade with %s: read response: %w", resp.Status, readErr),
-				closeErr,
-			)
+		detail, bodyErr := readErrorBody(resp.Body)
+		if bodyErr != nil {
+			return nil, fmt.Errorf("plugupgrade: server rejected upgrade with %s: read response: %w", resp.Status, bodyErr)
 		}
-		if len(message) > maximumErrorBody {
-			message = message[:maximumErrorBody]
-		}
-		detail := strings.TrimSpace(string(message))
 		if detail == "" {
-			return nil, errors.Join(fmt.Errorf("plugupgrade: server rejected upgrade with %s", resp.Status), closeErr)
+			return nil, fmt.Errorf("plugupgrade: server rejected upgrade with %s", resp.Status)
 		}
-		return nil, errors.Join(fmt.Errorf("plugupgrade: server rejected upgrade with %s: %s", resp.Status, detail), closeErr)
+		return nil, fmt.Errorf("plugupgrade: server rejected upgrade with %s: %s", resp.Status, detail)
 	}
 	if !headerHasToken(resp.Header, "Connection", "upgrade") ||
 		!strings.EqualFold(strings.TrimSpace(resp.Header.Get("Upgrade")), protocolName) {
@@ -143,14 +128,8 @@ func (d *Dialer) DialContext(ctx context.Context, endpoint string) (result net.C
 	if !stopCancel() || ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if err := conn.SetDeadline(time.Time{}); err != nil {
-		return nil, fmt.Errorf("plugupgrade: clear handshake deadline: %w", err)
-	}
 	owned = false
-	return &bufferedConn{
-		Conn:   conn,
-		reader: reader,
-	}, nil
+	return wrapBufferedConn(conn, reader), nil
 }
 
 func (d *Dialer) dialConn(ctx context.Context, target *url.URL, addr string) (net.Conn, error) {
@@ -213,12 +192,11 @@ func (d *Dialer) connectProxy(ctx context.Context, conn net.Conn, proxyURL *url.
 	}()
 
 	if proxyURL.Scheme == "https" {
-		cfg := d.tlsConfig(proxyURL.Hostname())
-		tc := tls.Client(conn, cfg)
-		if err := tc.HandshakeContext(ctx); err != nil {
-			return nil, fmt.Errorf("plugupgrade: HTTP proxy TLS handshake: %w", err)
+		tlsConn, err := d.upgradeTLS(ctx, conn, proxyURL.Hostname(), "HTTP proxy TLS handshake")
+		if err != nil {
+			return nil, err
 		}
-		conn = tc
+		conn = tlsConn
 	}
 
 	req := &http.Request{
@@ -257,13 +235,15 @@ func (d *Dialer) connectProxy(ctx context.Context, conn net.Conn, proxyURL *url.
 	}
 
 	owned = false
-	if reader.Buffered() > 0 {
-		return &bufferedConn{
-			Conn:   conn,
-			reader: reader,
-		}, nil
+	return wrapBufferedConn(conn, reader), nil
+}
+
+func (d *Dialer) upgradeTLS(ctx context.Context, conn net.Conn, serverName, label string) (net.Conn, error) {
+	tc := tls.Client(conn, d.tlsConfig(serverName))
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return nil, fmt.Errorf("plugupgrade: %s: %w", label, err)
 	}
-	return conn, nil
+	return tc, nil
 }
 
 func (d *Dialer) netDialer() *net.Dialer {
@@ -290,12 +270,7 @@ func (d *Dialer) tlsConfig(serverName string) *tls.Config {
 // WebSocket URLs use HTTP proxy rules.
 func ProxyFromEnvironment(reqURL *url.URL) (*url.URL, error) {
 	u := *reqURL
-	switch u.Scheme {
-	case "ws":
-		u.Scheme = "http"
-	case "wss":
-		u.Scheme = "https"
-	}
+	u.Scheme = httpScheme(u.Scheme)
 
 	cfg := httpproxy.FromEnvironment()
 	allProxy := os.Getenv("ALL_PROXY")
@@ -311,6 +286,39 @@ func ProxyFromEnvironment(reqURL *url.URL) (*url.URL, error) {
 		}
 	}
 	return cfg.ProxyFunc()(&u)
+}
+
+func httpScheme(scheme string) string {
+	switch scheme {
+	case "ws":
+		return "http"
+	case "wss":
+		return "https"
+	default:
+		return scheme
+	}
+}
+
+func readErrorBody(body io.ReadCloser) (string, error) {
+	data, readErr := io.ReadAll(io.LimitReader(body, maximumErrorBody+1))
+	closeErr := body.Close()
+	if readErr != nil {
+		return "", errors.Join(readErr, closeErr)
+	}
+	if len(data) > maximumErrorBody {
+		data = data[:maximumErrorBody]
+	}
+	return strings.TrimSpace(string(data)), closeErr
+}
+
+func wrapBufferedConn(conn net.Conn, reader *bufio.Reader) net.Conn {
+	if reader.Buffered() > 0 {
+		return &bufferedConn{
+			Conn:   conn,
+			reader: reader,
+		}
+	}
+	return conn
 }
 
 func upgradeTarget(endpoint string) (*url.URL, string, error) {

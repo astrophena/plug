@@ -7,6 +7,8 @@ package plugupgrade
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net"
 	"net/http"
@@ -45,13 +47,13 @@ func TestBufferedPreface(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := bufio.NewReader(conn)
-	w, err := http.ReadResponse(reader, &http.Request{
+	resp, err := http.ReadResponse(reader, &http.Request{
 		Method: http.MethodGet,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	testutil.AssertEqual(t, w.StatusCode, http.StatusSwitchingProtocols)
+	testutil.AssertEqual(t, resp.StatusCode, http.StatusSwitchingProtocols)
 	var status [1]byte
 	if _, err := io.ReadFull(reader, status[:]); err != nil {
 		t.Fatal(err)
@@ -116,7 +118,7 @@ func TestShutdown(t *testing.T) {
 	t.Cleanup(srv.Close)
 	var (
 		c  = dialClient(t, new(Dialer), srv.URL+"/plug", plug.ClientOptions{})
-		ws = dialClient(t, new(Dialer), strings.Replace(srv.URL, "http", "ws", 1)+"/plug", plug.ClientOptions{})
+		ws = dialClient(t, new(Dialer), wsURL(srv.URL)+"/plug", plug.ClientOptions{})
 	)
 	if !upgrade.IsActive() {
 		t.Fatal("server has no active connections")
@@ -135,11 +137,19 @@ func TestShutdown(t *testing.T) {
 	if upgrade.IsActive() {
 		t.Fatal("server still has active connections")
 	}
-	for _, addr := range []string{srv.URL, strings.Replace(srv.URL, "http", "ws", 1)} {
+	for _, addr := range []string{srv.URL, wsURL(srv.URL)} {
 		if _, err := new(Dialer).DialContext(t.Context(), addr+"/plug"); err == nil || !strings.Contains(err.Error(), "503") {
 			t.Fatalf("DialContext() error = %v, want 503", err)
 		}
 	}
+}
+
+func wsURL(raw string) string { return strings.Replace(raw, "http", "ws", 1) }
+
+func serverTLSConfig(srv *httptest.Server) *tls.Config {
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	return &tls.Config{RootCAs: roots}
 }
 
 func testSchema() *plug.Schema {
