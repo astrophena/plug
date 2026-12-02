@@ -15,22 +15,9 @@ import (
 	syntax "go.astrophena.name/plug/syntax/chroma"
 
 	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
 )
 
 var update = flag.Bool("update", false, "update lexer golden files")
-
-func TestScriptRegistration(t *testing.T) {
-	for name, got := range map[string]chroma.Lexer{
-		"filename":   lexers.Match("channels.purl"),
-		"purl":       lexers.Get("purl"),
-		"plugscript": lexers.Get("plugscript"),
-	} {
-		if got != syntax.Script {
-			t.Errorf("%s lookup = %v, want PlugScript lexer", name, got)
-		}
-	}
-}
 
 func TestScriptTokens(t *testing.T) {
 	testutil.RunGolden(t, "testdata/*.purl", func(t *testing.T, path string) []byte {

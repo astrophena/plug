@@ -91,26 +91,36 @@ var Lexer = lexers.Register(chroma.MustNewLexer(
 					Type:    chroma.Error,
 				},
 			},
-			"string": {
-				{
-					Pattern: `"`,
-					Type:    chroma.StringDouble,
-					Mutator: chroma.Pop(1),
-				},
-				{
-					Pattern: `\\.`,
-					Type:    chroma.StringEscape,
-				},
-				{
-					Pattern: `[^"\\\n]+`,
-					Type:    chroma.StringDouble,
-				},
-				{
-					Pattern: `\n`,
-					Type:    chroma.Error,
-					Mutator: chroma.Pop(1),
-				},
-			},
+			"string": stringRules(false),
 		}
 	},
 ))
+
+func stringRules(allowTrailingEscape bool) []chroma.Rule {
+	rules := []chroma.Rule{
+		{
+			Pattern: `"`,
+			Type:    chroma.StringDouble,
+			Mutator: chroma.Pop(1),
+		},
+		{
+			Pattern: `\\.`,
+			Type:    chroma.StringEscape,
+		},
+		{
+			Pattern: `[^"\\\n]+`,
+			Type:    chroma.StringDouble,
+		},
+	}
+	if allowTrailingEscape {
+		rules = append(rules, chroma.Rule{
+			Pattern: `\\$`,
+			Type:    chroma.StringEscape,
+		})
+	}
+	return append(rules, chroma.Rule{
+		Pattern: `\n`,
+		Type:    chroma.Error,
+		Mutator: chroma.Pop(1),
+	})
+}

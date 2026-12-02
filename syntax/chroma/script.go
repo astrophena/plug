@@ -97,30 +97,7 @@ var Script = lexers.Register(chroma.MustNewLexer(
 					Type:    chroma.Error,
 				},
 			},
-			"string": {
-				{
-					Pattern: `"`,
-					Type:    chroma.StringDouble,
-					Mutator: chroma.Pop(1),
-				},
-				{
-					Pattern: `\\.`,
-					Type:    chroma.StringEscape,
-				},
-				{
-					Pattern: `[^"\\\n]+`,
-					Type:    chroma.StringDouble,
-				},
-				{
-					Pattern: `\\$`,
-					Type:    chroma.StringEscape,
-				},
-				{
-					Pattern: `\n`,
-					Type:    chroma.Error,
-					Mutator: chroma.Pop(1),
-				},
-			},
+			"string": stringRules(true),
 		}
 	},
 ))
