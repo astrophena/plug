@@ -17,16 +17,16 @@ func (g *generator) writeCodecs() {
 	}
 
 	for _, name := range g.groupNames {
-		ctors := g.types[name].Constructors
-		if g.types[name].Error {
-			g.writeErrorCodec(name, ctors)
+		typ := g.types[name]
+		if typ.Error {
+			g.writeErrorCodec(name, typ.Constructors)
 			continue
 		}
-		if len(ctors) == 1 {
-			g.writeRecordCodec(name, ctors[0])
+		if !g.isSum(name) {
+			g.writeRecordCodec(name, typ.Constructors[0])
 			continue
 		}
-		g.writeSumCodec(name, ctors)
+		g.writeSumCodec(name, typ.Constructors)
 	}
 
 	for _, m := range g.methods {
@@ -55,10 +55,8 @@ func (g *generator) writeNewtypeCodec(nt plug.Type) {
 	g.line("")
 }
 
-func (g *generator) writeRequestCodec(name string, fields []plug.Field) {
-	goName := names.Go(name)
-
-	g.line("var %s = plugimpl.Codec[%s]{", codecName(name), goName)
+func (g *generator) writeRequestCodec(goName string, fields []plug.Field) {
+	g.line("var codec%s = plugimpl.Codec[%s]{", goName, goName)
 	g.line("\tEncode: func(enc *plugimpl.Encoder, v %s) {", goName)
 	g.writeEncodeFields("\t\t", fields)
 	g.line("\t},")
@@ -90,6 +88,13 @@ func (g *generator) writeRecordCodec(name string, c plug.Constructor) {
 	g.line("")
 }
 
+func (g *generator) writeNilGuard(indent, result string) {
+	g.line("%sif v == nil {", indent)
+	g.line("%s\tenc.Unsupported(%q, v)", indent, result)
+	g.line("%s\treturn", indent)
+	g.line("%s}", indent)
+}
+
 func (g *generator) writeSumCodec(result string, ctors []plug.Constructor) {
 	goName := names.Go(result)
 
@@ -99,10 +104,7 @@ func (g *generator) writeSumCodec(result string, ctors []plug.Constructor) {
 	for _, c := range ctors {
 		variant := names.Go(c.Name)
 		g.line("\t\tcase *%s:", variant)
-		g.line("\t\t\tif v == nil {")
-		g.line("\t\t\t\tenc.Unsupported(%q, v)", result)
-		g.line("\t\t\t\treturn")
-		g.line("\t\t\t}")
+		g.writeNilGuard("\t\t\t", result)
 		g.line("\t\t\tbody := enc.BeginSum(%s)", constructorIDName(c.Name))
 		g.writeEncodeFields("\t\t\t", c.Fields)
 		g.line("\t\t\tenc.EndValue(body)")
@@ -110,10 +112,7 @@ func (g *generator) writeSumCodec(result string, ctors []plug.Constructor) {
 
 	unknownName := "Unknown" + goName
 	g.line("\t\tcase *%s:", unknownName)
-	g.line("\t\t\tif v == nil {")
-	g.line("\t\t\t\tenc.Unsupported(%q, v)", result)
-	g.line("\t\t\t\treturn")
-	g.line("\t\t\t}")
+	g.writeNilGuard("\t\t\t", result)
 	g.line("\t\t\tbody := enc.BeginSum(v.ConstructorID)")
 	g.line("\t\t\tenc.Raw(v.Payload)")
 	g.line("\t\t\tenc.EndValue(body)")
@@ -155,61 +154,46 @@ func (g *generator) writeErrorCodec(result string, ctors []plug.Constructor) {
 	var (
 		goName = names.Go(result)
 		codec  = errorCodecName(result)
+		sum    = g.isSum(result)
 	)
 
 	g.line("var %s = plugimpl.ErrorCodec{", codec)
 	g.line("\tMatch: match%s,", goName)
-	g.line("\tEncode: func(enc *plugimpl.Encoder, err error) (uint32, bool) {")
-	if len(ctors) == 1 {
-		g.line("\t\tvar v *%s", goName)
+	if !sum && len(ctors[0].Fields) == 0 {
+		g.line("\tEncode: func(_ *plugimpl.Encoder, err error) (uint32, bool) {")
+		g.line("\t\tid, _, ok := match%s(err)", goName)
+		g.line("\t\treturn id, ok")
+		g.line("\t},")
 	} else {
-		g.line("\t\tvar v %s", goName)
-	}
-	g.line("\t\tif !errors.As(err, &v) {")
-	g.line("\t\t\treturn 0, false")
-	g.line("\t\t}")
-
-	if len(ctors) == 1 {
-		c := ctors[0]
-		g.line("\t\tif v == nil {")
-		g.line("\t\t\tenc.Unsupported(%q, v)", result)
-		g.line("\t\t\treturn 0, true")
-		g.line("\t\t}")
-		g.writeEncodeFields("\t\t", c.Fields)
-		g.line("\t\treturn %s, true", constructorIDName(c.Name))
-	} else {
-		g.line("\t\tswitch v := v.(type) {")
-		for _, c := range ctors {
-			variant := names.Go(c.Name)
-			g.line("\t\tcase *%s:", variant)
-			g.line("\t\t\tif v == nil {")
-			g.line("\t\t\t\tenc.Unsupported(%q, v)", result)
-			g.line("\t\t\t\treturn 0, true")
-			g.line("\t\t\t}")
-			g.writeEncodeFields("\t\t\t", c.Fields)
-			g.line("\t\t\treturn %s, true", constructorIDName(c.Name))
-		}
-		g.line("\t\tcase *Unknown%s:", goName)
-		g.line("\t\t\tif v == nil {")
-		g.line("\t\t\t\tenc.Unsupported(%q, v)", result)
-		g.line("\t\t\t\treturn 0, true")
-		g.line("\t\t\t}")
-		g.line("\t\t\tenc.Raw(v.Payload)")
-		g.line("\t\t\treturn v.ConstructorID, true")
-		g.line("\t\tdefault:")
+		g.line("\tEncode: func(enc *plugimpl.Encoder, err error) (uint32, bool) {")
+		g.line("\t\tid, matched, ok := match%s(err)", goName)
+		g.line("\t\tif !ok {")
 		g.line("\t\t\treturn 0, false")
 		g.line("\t\t}")
+		if !sum {
+			g.line("\t\tv := matched.(*%s)", goName)
+			g.writeEncodeFields("\t\t", ctors[0].Fields)
+		} else {
+			g.line("\t\tswitch v := matched.(type) {")
+			for _, c := range ctors {
+				if len(c.Fields) == 0 {
+					continue
+				}
+				g.line("\t\tcase *%s:", names.Go(c.Name))
+				g.writeEncodeFields("\t\t\t", c.Fields)
+			}
+			g.line("\t\tcase *Unknown%s:", goName)
+			g.line("\t\t\tenc.Raw(v.Payload)")
+			g.line("\t\t}")
+		}
+		g.line("\t\treturn id, true")
+		g.line("\t},")
 	}
-	g.line("\t},")
 
 	g.line("\tDecode: func(dec *plugimpl.Decoder, id uint32) error {")
 	g.line("\t\tswitch id {")
 	for _, c := range ctors {
-		variant := names.Go(c.Name)
-		returnType := variant
-		if len(ctors) == 1 {
-			returnType = goName
-		}
+		returnType := g.constructorGoName(constructor{Constructor: c, result: result})
 		g.line("\t\tcase %s:", constructorIDName(c.Name))
 		g.line("\t\t\tif !plugimpl.Reserve[%s](dec, 1) {", returnType)
 		g.line("\t\t\t\treturn nil")
@@ -220,7 +204,7 @@ func (g *generator) writeErrorCodec(result string, ctors []plug.Constructor) {
 		g.line("\t\t\treturn v")
 	}
 	g.line("\t\tdefault:")
-	if len(ctors) == 1 {
+	if !sum {
 		g.line("\t\t\tdec.UnknownConstructor(%q, id)", result)
 		g.line("\t\t\treturn nil")
 	} else {
@@ -236,7 +220,7 @@ func (g *generator) writeErrorCodec(result string, ctors []plug.Constructor) {
 	g.line("")
 
 	g.line("func match%s(err error) (uint32, error, bool) {", goName)
-	if len(ctors) == 1 {
+	if !sum {
 		g.line("\tvar v *%s", goName)
 		g.line("\tif errors.As(err, &v) && v != nil {")
 		g.line("\t\treturn %s, v, true", constructorIDName(ctors[0].Name))

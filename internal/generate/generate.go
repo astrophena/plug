@@ -2,7 +2,7 @@
 // Use of this source code is governed by the ISC
 // license that can be found in the LICENSE.md file.
 
-// Package generate emits Go, TypeScript, and JSON from Plug metadata.
+// Package generate emits Go, TypeScript, and JSON from Plug schemas.
 // Inputs must come from [go.astrophena.name/plug/internal/schema.RuntimeSchema].
 // Generation is deterministic and does not modify its input.
 package generate
@@ -15,9 +15,10 @@ import (
 
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/internal/doc"
+	"go.astrophena.name/plug/internal/names"
 )
 
-type model struct {
+type schemaIndex struct {
 	schema            plug.Schema
 	types             map[string]plug.Type
 	groupNames        []string
@@ -34,56 +35,76 @@ type constructor struct {
 	result string
 }
 
-func newModel(s plug.Schema) model {
-	m := model{
-		schema:  s,
-		types:   make(map[string]plug.Type, len(s.Types)),
-		methods: s.Methods,
+func newSchemaIndex(s plug.Schema, httpOnly bool) schemaIndex {
+	idx := schemaIndex{
+		schema: s,
+		types:  make(map[string]plug.Type, len(s.Types)),
 	}
 	for _, typ := range s.Types {
-		m.types[typ.Name] = typ
+		idx.types[typ.Name] = typ
 		if typ.Kind == plug.TypeNewtype {
-			m.newtypes = append(m.newtypes, typ)
+			idx.newtypes = append(idx.newtypes, typ)
 			continue
 		}
-		m.groupNames = append(m.groupNames, typ.Name)
+		idx.groupNames = append(idx.groupNames, typ.Name)
 		for _, c := range typ.Constructors {
-			m.constructors = append(m.constructors, constructor{
-				c,
-				typ.Name,
+			idx.constructors = append(idx.constructors, constructor{
+				Constructor: c,
+				result:      typ.Name,
 			})
 		}
 	}
-	slices.SortFunc(m.constructors, func(a, b constructor) int {
+	slices.SortFunc(idx.constructors, func(a, b constructor) int {
 		return strings.Compare(a.Name, b.Name)
 	})
 
-	for _, c := range m.constructors {
-		if m.types[c.result].Error {
-			m.errorConstructors = append(m.errorConstructors, c)
+	for _, c := range idx.constructors {
+		if idx.types[c.result].Error {
+			idx.errorConstructors = append(idx.errorConstructors, c)
 		}
 	}
 	for _, method := range s.Methods {
-		m.hasHTTP = m.hasHTTP || len(method.HTTP) > 0
+		if len(method.HTTP) > 0 {
+			idx.hasHTTP = true
+			if httpOnly {
+				idx.methods = append(idx.methods, method)
+				idx.httpMethods = append(idx.httpMethods, analyzeHTTPMethod(method))
+			}
+		}
 	}
-	return m
+	if !httpOnly {
+		idx.methods = s.Methods
+	}
+	return idx
 }
 
-func (m *model) useHTTPMethods() {
-	m.methods = nil
-	for _, method := range m.schema.Methods {
-		if len(method.HTTP) == 0 {
-			continue
-		}
-		m.methods = append(m.methods, method)
-		m.httpMethods = append(m.httpMethods, analyzeHTTPMethod(method))
+func (idx *schemaIndex) isSum(name string) bool {
+	return idx.types[name].Kind == plug.TypeSum
+}
+
+func (idx *schemaIndex) underlyingPrimitive(typeName string) string {
+	if typ := idx.types[typeName]; typ.Kind == plug.TypeNewtype {
+		return typ.Underlying
 	}
+	return typeName
+}
+
+func (idx *schemaIndex) constructorGoName(c constructor) string {
+	if idx.isSum(c.result) {
+		return names.Go(c.Name)
+	}
+	return names.Go(c.result)
+}
+
+type pathField struct {
+	field    plug.Field
+	wildcard bool
 }
 
 type httpMethod struct {
 	method      plug.Method
 	binding     plug.HTTPBinding
-	pathFields  []plug.Field
+	pathFields  []pathField
 	queryFields []plug.Field
 	bodyFields  []plug.Field
 }
@@ -103,9 +124,12 @@ func analyzeHTTPMethod(m plug.Method) httpMethod {
 		fields[field.Name] = field
 	}
 
-	for _, name := range params {
-		pathNames[name] = true
-		result.pathFields = append(result.pathFields, fields[name])
+	for _, param := range params {
+		pathNames[param.name] = true
+		result.pathFields = append(result.pathFields, pathField{
+			field:    fields[param.name],
+			wildcard: param.wildcard,
+		})
 	}
 
 	for _, field := range m.Fields {
@@ -121,52 +145,62 @@ func analyzeHTTPMethod(m plug.Method) httpMethod {
 	return result
 }
 
-func extractPathParams(path string) []string {
-	var params []string
+type pathParam struct {
+	name     string
+	wildcard bool
+}
+
+func extractPathParams(path string) []pathParam {
+	var params []pathParam
 	for {
 		_, rest, found := strings.Cut(path, "{")
 		if !found {
 			return params
 		}
-		name, rest, _ := strings.Cut(rest, "}")
-		params = append(params, strings.TrimSuffix(name, "..."))
+		raw, rest, _ := strings.Cut(rest, "}")
+		name, wildcard := strings.CutSuffix(raw, "...")
+		params = append(params, pathParam{name: name, wildcard: wildcard})
 		path = rest
 	}
 }
 
 func isRaw(ref plug.TypeExpr) bool {
-	return ref.Kind == plug.TypeExprPrimitive && ref.Name == "raw" && !ref.Optional
+	return ref.Kind == plug.TypeExprPrimitive && ref.Name == "raw" && !ref.Optional && ref.Element == nil
 }
 
-type emitter struct {
+func isVoid(ref plug.TypeExpr) bool {
+	return ref.Kind == plug.TypeExprPrimitive && ref.Name == "void" && !ref.Optional && ref.Element == nil
+}
+
+type codeWriter struct {
 	buf    bytes.Buffer
 	indent string
 	docs   *doc.Parser
 }
 
-func (e *emitter) line(format string, values ...any) {
-	fmt.Fprintf(&e.buf, format+"\n", values...)
+func (w *codeWriter) line(format string, values ...any) {
+	fmt.Fprintf(&w.buf, format+"\n", values...)
 }
 
-func (e *emitter) doc(name, sourceName, fallback, documentation string) {
-	e.comments("", formatDocLines(name, sourceName, fallback, e.docs.Comment(documentation)))
+func (w *codeWriter) doc(name, sourceName, fallback, documentation string) {
+	w.comments("", formatDocLines(name, sourceName, fallback, w.docs.Comment(documentation)))
 }
 
-func (e *emitter) docIndented(name, sourceName, fallback, documentation string) {
-	e.comments(e.indent, formatDocLines(name, sourceName, fallback, e.docs.Comment(documentation)))
+func (w *codeWriter) docIndented(name, sourceName, fallback, documentation string) {
+	w.comments(w.indent, formatDocLines(name, sourceName, fallback, w.docs.Comment(documentation)))
 }
 
-func (e *emitter) comments(indent string, lines []string) {
+func (w *codeWriter) comments(indent string, lines []string) {
 	// JavaScript also treats Unicode line separators as comment terminators.
 	split := strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n")
 	for _, line := range lines {
 		for line := range strings.SplitSeq(split.Replace(line), "\n") {
 			if line == "" {
-				e.line("%s//", indent)
+				w.line("%s//", indent)
 			} else if strings.HasPrefix(line, "\t") {
-				e.line("%s//%s", indent, line)
+				w.line("%s//%s", indent, line)
 			} else {
-				e.line("%s// %s", indent, line)
+				w.line("%s// %s", indent, line)
 			}
 		}
 	}

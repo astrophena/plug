@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+
 	plug "go.astrophena.name/plug"
 	plughttp "go.astrophena.name/plug/plughttp"
 	plugimpl "go.astrophena.name/plug/plugimpl"
@@ -23,14 +24,14 @@ const (
 	methodIDEcho uint32 = 0xce208bd7
 )
 
-// Choice is the sealed Plug sum Choice.
+// Choice is the Choice sum type.
 type Choice interface {
 	plugChoice()
 }
 
 // One is the one variant of Choice.
 type One struct {
-	// Label is the label schema field.
+	// Label is the label field.
 	Label string `json:"label"`
 }
 
@@ -41,17 +42,17 @@ type Two struct{}
 
 func (*Two) plugChoice() {}
 
-// UnknownChoice preserves a sum constructor unknown to this schema generation.
+// UnknownChoice holds an unknown Choice constructor.
 type UnknownChoice struct {
 	// ConstructorID is the unknown wire constructor ID.
 	ConstructorID uint32
-	// Payload is the uninterpreted constructor body.
+	// Payload is the raw constructor body.
 	Payload []byte
 }
 
 func (*UnknownChoice) plugChoice() {}
 
-// Problem is the sealed Plug sum Problem.
+// Problem is the Problem sum type.
 type Problem interface {
 	plugProblem()
 	error
@@ -62,12 +63,12 @@ type Failed struct{}
 
 func (*Failed) plugProblem() {}
 
-// Error returns the constructor name and fields.
+// Error returns the constructor name.
 func (*Failed) Error() string { return "failed" }
 
 // Missing is the missing variant of Problem.
 type Missing struct {
-	// Code is the code schema field.
+	// Code is the code field.
 	Code uint32 `json:"code"`
 }
 
@@ -78,11 +79,11 @@ func (e *Missing) Error() string {
 	return fmt.Sprintf("missing: code=%v", e.Code)
 }
 
-// UnknownProblem preserves a sum constructor unknown to this schema generation.
+// UnknownProblem holds an unknown Problem constructor.
 type UnknownProblem struct {
 	// ConstructorID is the unknown wire constructor ID.
 	ConstructorID uint32
-	// Payload is the uninterpreted constructor body.
+	// Payload is the raw constructor body.
 	Payload []byte
 }
 
@@ -93,9 +94,9 @@ func (*UnknownProblem) Error() string { return "unknown Problem" }
 
 // EchoRequest contains the request fields for fields.echo.
 type EchoRequest struct {
-	// ID is the id schema field.
+	// ID is the id field.
 	ID uint32 `json:"id"`
-	// Data is the data schema field.
+	// Data is the data field.
 	Data plug.Option[[][]Choice] `json:"data,omitzero"`
 }
 
@@ -114,7 +115,7 @@ func (v One) MarshalJSON() ([]byte, error) {
 // MarshalJSON includes the Plug constructor name in the type field.
 func (v Two) MarshalJSON() ([]byte, error) { return []byte("{\"type\":\"two\"}"), nil }
 
-// MarshalJSON preserves an unknown Plug constructor for diagnostics.
+// MarshalJSON encodes an unknown constructor as JSON.
 func (v UnknownChoice) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Constructor   string `json:"type"`
@@ -167,7 +168,7 @@ func (v Missing) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// MarshalJSON preserves an unknown Plug constructor for diagnostics.
+// MarshalJSON encodes an unknown constructor as JSON.
 func (v UnknownProblem) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Constructor   string `json:"type"`
@@ -419,34 +420,17 @@ var codecChoice = plugimpl.Codec[Choice]{
 var errorsProblem = plugimpl.ErrorCodec{
 	Match: matchProblem,
 	Encode: func(enc *plugimpl.Encoder, err error) (uint32, bool) {
-		var v Problem
-		if !errors.As(err, &v) {
+		id, matched, ok := matchProblem(err)
+		if !ok {
 			return 0, false
 		}
-		switch v := v.(type) {
-		case *Failed:
-			if v == nil {
-				enc.Unsupported("Problem", v)
-				return 0, true
-			}
-			return constructorIDFailed, true
+		switch v := matched.(type) {
 		case *Missing:
-			if v == nil {
-				enc.Unsupported("Problem", v)
-				return 0, true
-			}
 			plugimpl.U32Codec.Encode(enc, v.Code)
-			return constructorIDMissing, true
 		case *UnknownProblem:
-			if v == nil {
-				enc.Unsupported("Problem", v)
-				return 0, true
-			}
 			enc.Raw(v.Payload)
-			return v.ConstructorID, true
-		default:
-			return 0, false
 		}
+		return id, true
 	},
 	Decode: func(dec *plugimpl.Decoder, id uint32) error {
 		switch id {

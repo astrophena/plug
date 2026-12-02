@@ -79,7 +79,7 @@ jsoncontract.query
   ids: list<ID>?
 -> void public http GET "/query"
 
-// jsoncontract.browse projects a repository and optional path.
+// jsoncontract.browse reads a repository and optional path.
 jsoncontract.browse
   // repository names a repository, including any namespace slashes.
   repository: string

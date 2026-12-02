@@ -13,10 +13,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net"
+
 	plug "go.astrophena.name/plug"
 	plughttp "go.astrophena.name/plug/plughttp"
 	plugimpl "go.astrophena.name/plug/plugimpl"
-	"net"
 )
 
 const (
@@ -73,11 +74,11 @@ func (e *NotFound) Error() string {
 	return fmt.Sprintf("notFound: id=%v", e.ID)
 }
 
-// UnknownAPIError preserves a sum constructor unknown to this schema generation.
+// UnknownAPIError holds an unknown APIError constructor.
 type UnknownAPIError struct {
 	// ConstructorID is the unknown wire constructor ID.
 	ConstructorID uint32
-	// Payload is the uninterpreted constructor body.
+	// Payload is the raw constructor body.
 	Payload []byte
 }
 
@@ -104,11 +105,11 @@ type Right struct{}
 
 func (*Right) plugChoice() {}
 
-// UnknownChoice preserves a sum constructor unknown to this schema generation.
+// UnknownChoice holds an unknown Choice constructor.
 type UnknownChoice struct {
 	// ConstructorID is the unknown wire constructor ID.
 	ConstructorID uint32
-	// Payload is the uninterpreted constructor body.
+	// Payload is the raw constructor body.
 	Payload []byte
 }
 
@@ -201,7 +202,7 @@ func (v NotFound) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// MarshalJSON preserves an unknown Plug constructor for diagnostics.
+// MarshalJSON encodes an unknown constructor as JSON.
 func (v UnknownAPIError) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Constructor   string `json:"type"`
@@ -254,7 +255,7 @@ func (v Left) MarshalJSON() ([]byte, error) {
 // MarshalJSON includes the Plug constructor name in the type field.
 func (v Right) MarshalJSON() ([]byte, error) { return []byte("{\"type\":\"right\"}"), nil }
 
-// MarshalJSON preserves an unknown Plug constructor for diagnostics.
+// MarshalJSON encodes an unknown constructor as JSON.
 func (v UnknownChoice) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Constructor   string `json:"type"`
@@ -655,35 +656,19 @@ var codecItemID = plugimpl.Codec[ItemID]{
 var errorsAPIError = plugimpl.ErrorCodec{
 	Match: matchAPIError,
 	Encode: func(enc *plugimpl.Encoder, err error) (uint32, bool) {
-		var v APIError
-		if !errors.As(err, &v) {
+		id, matched, ok := matchAPIError(err)
+		if !ok {
 			return 0, false
 		}
-		switch v := v.(type) {
+		switch v := matched.(type) {
 		case *Invalid:
-			if v == nil {
-				enc.Unsupported("APIError", v)
-				return 0, true
-			}
 			plugimpl.StringCodec.Encode(enc, v.Reason)
-			return constructorIDInvalid, true
 		case *NotFound:
-			if v == nil {
-				enc.Unsupported("APIError", v)
-				return 0, true
-			}
 			codecItemID.Encode(enc, v.ID)
-			return constructorIDNotFound, true
 		case *UnknownAPIError:
-			if v == nil {
-				enc.Unsupported("APIError", v)
-				return 0, true
-			}
 			enc.Raw(v.Payload)
-			return v.ConstructorID, true
-		default:
-			return 0, false
 		}
+		return id, true
 	},
 	Decode: func(dec *plugimpl.Decoder, id uint32) error {
 		switch id {
@@ -824,16 +809,13 @@ var codecItem = plugimpl.Codec[Item]{
 var errorsOpenError = plugimpl.ErrorCodec{
 	Match: matchOpenError,
 	Encode: func(enc *plugimpl.Encoder, err error) (uint32, bool) {
-		var v *OpenError
-		if !errors.As(err, &v) {
+		id, matched, ok := matchOpenError(err)
+		if !ok {
 			return 0, false
 		}
-		if v == nil {
-			enc.Unsupported("OpenError", v)
-			return 0, true
-		}
+		v := matched.(*OpenError)
 		plugimpl.StringCodec.Encode(enc, v.Reason)
-		return constructorIDFailed, true
+		return id, true
 	},
 	Decode: func(dec *plugimpl.Decoder, id uint32) error {
 		switch id {

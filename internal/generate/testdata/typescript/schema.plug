@@ -52,7 +52,7 @@ errors.explain -> void throws TextError public http GET "/text"
 // Path is a slash-separated path.
 type Path = string
 
-// wildcard.browse projects a repository and optional path.
+// wildcard.browse reads a repository and optional path.
 wildcard.browse
   // repository names a repository.
   repository: string

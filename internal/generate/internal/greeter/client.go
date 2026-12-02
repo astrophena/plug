@@ -54,11 +54,11 @@ func (e *NotFound) Error() string {
 	return fmt.Sprintf("notFound: id=%v", e.ID)
 }
 
-// UnknownLookupError preserves a sum constructor unknown to this schema generation.
+// UnknownLookupError holds an unknown LookupError constructor.
 type UnknownLookupError struct {
-	// Constructor is the unfamiliar JSON constructor name.
+	// Constructor is the unknown JSON constructor name.
 	Constructor string
-	// Payload is the complete JSON object received from the server.
+	// Payload is the raw JSON object received from the server.
 	Payload jsontext.Value
 }
 
@@ -87,11 +87,11 @@ type Guest struct{}
 
 func (*Guest) plugRole() {}
 
-// UnknownRole preserves a sum constructor unknown to this schema generation.
+// UnknownRole holds an unknown Role constructor.
 type UnknownRole struct {
-	// Constructor is the unfamiliar JSON constructor name.
+	// Constructor is the unknown JSON constructor name.
 	Constructor string
-	// Payload is the complete JSON object received from the server.
+	// Payload is the raw JSON object received from the server.
 	Payload jsontext.Value
 }
 
@@ -149,7 +149,7 @@ func (v NotFound) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// MarshalJSON returns the unfamiliar constructor's complete JSON object.
+// MarshalJSON returns the unknown constructor's raw JSON object.
 func (v UnknownLookupError) MarshalJSON() ([]byte, error) { return v.Payload, nil }
 
 func decodeLookupErrorJSON(data []byte) (LookupError, error) {
@@ -192,7 +192,7 @@ func (v Admin) MarshalJSON() ([]byte, error) {
 // MarshalJSON includes the Plug constructor name in the type field.
 func (v Guest) MarshalJSON() ([]byte, error) { return []byte("{\"type\":\"guest\"}"), nil }
 
-// MarshalJSON returns the unfamiliar constructor's complete JSON object.
+// MarshalJSON returns the unknown constructor's raw JSON object.
 func (v UnknownRole) MarshalJSON() ([]byte, error) { return v.Payload, nil }
 
 func decodeRoleJSON(data []byte) (Role, error) {
@@ -320,12 +320,7 @@ func WithHTTPClient(client *http.Client) ClientOption {
 
 // WithHeader adds a default header to all requests.
 func WithHeader(key, value string) ClientOption {
-	return func(c *Client) {
-		if c.headers == nil {
-			c.headers = make(http.Header)
-		}
-		c.headers.Add(key, value)
-	}
+	return func(c *Client) { c.headers.Add(key, value) }
 }
 
 // NewClient returns a new Client for baseURL.
@@ -354,9 +349,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, target any) 
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
 	}
-	if c.headers != nil {
-		req.Header = c.headers.Clone()
-	}
+	req.Header = c.headers.Clone()
 	if body != nil && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -371,28 +364,28 @@ func (c *Client) do(ctx context.Context, method, path string, body, target any) 
 		if readErr != nil {
 			return fmt.Errorf("read error response: %w", readErr)
 		}
-		var envelope struct {
+		var errBody struct {
 			Code    string         `json:"code"`
 			Message string         `json:"message"`
 			Details jsontext.Value `json:"details"`
 		}
-		json.Unmarshal(respBody, &envelope)
-		if appErr := c.decodeError(envelope.Code, envelope.Details); appErr != nil {
+		_ = json.Unmarshal(respBody, &errBody)
+		if appErr := c.decodeError(errBody.Code, errBody.Details); appErr != nil {
 			return appErr
 		}
-		msg := envelope.Message
+		msg := errBody.Message
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
 		}
 		return &HTTPError{
 			StatusCode: resp.StatusCode,
-			Code:       envelope.Code,
+			Code:       errBody.Code,
 			Message:    msg,
 			Body:       respBody,
 		}
 	}
 	if target == nil {
-		io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
 	}
 	if err := json.UnmarshalRead(resp.Body, target); err != nil {
@@ -405,14 +398,14 @@ func (*Client) decodeError(code string, details jsontext.Value) error {
 	switch code {
 	case "forbidden":
 		var appErr Forbidden
-		if len(details) > 0 && string(details) != "null" {
-			json.Unmarshal(details, &appErr)
+		if trimmed := bytes.TrimSpace(details); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			_ = json.Unmarshal(trimmed, &appErr)
 		}
 		return &appErr
 	case "notFound":
 		var appErr NotFound
-		if len(details) > 0 && string(details) != "null" {
-			json.Unmarshal(details, &appErr)
+		if trimmed := bytes.TrimSpace(details); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			_ = json.Unmarshal(trimmed, &appErr)
 		}
 		return &appErr
 	default:

@@ -16,19 +16,19 @@ import (
 
 // TypeScript returns types and an HTTP client for s.
 func TypeScript(s plug.Schema) ([]byte, error) {
-	m := newModel(s)
-	m.useHTTPMethods()
 	g := tsGenerator{
-		model:  m,
-		indent: "  ",
-		docs:   doc.NewParser(&s),
+		schemaIndex: newSchemaIndex(s, true),
+		codeWriter: codeWriter{
+			indent: "  ",
+			docs:   doc.NewParser(&s),
+		},
 	}
 	return g.generate(), nil
 }
 
 type tsGenerator struct {
-	model
-	emitter
+	schemaIndex
+	codeWriter
 }
 
 func (g *tsGenerator) generate() []byte {
@@ -55,21 +55,21 @@ func (g *tsGenerator) writePackageDoc() {
 func (g *tsGenerator) writeTypes() {
 	for _, nt := range g.newtypes {
 		tsName := names.Go(nt.Name)
-		g.doc(tsName, nt.Name, fmt.Sprintf("is the distinct Plug scalar %s.", nt.Name), nt.Documentation)
+		g.doc(tsName, nt.Name, fmt.Sprintf("is the %s scalar.", nt.Name), nt.Documentation)
 		g.line("export type %s = %s;", tsName, tsPrimitiveType(nt.Underlying))
 		g.line("")
 	}
 
 	for _, name := range g.groupNames {
-		ctors := g.types[name].Constructors
-		if len(ctors) == 1 {
+		typ := g.types[name]
+		if !g.isSum(name) {
 			var (
-				c      = ctors[0]
+				c      = typ.Constructors[0]
 				tsName = names.Go(name)
 			)
 
-			g.doc(tsName, c.Name, fmt.Sprintf("is the Plug record %s.", name), c.Documentation)
-			if g.types[name].Error {
+			g.doc(tsName, c.Name, fmt.Sprintf("is the %s record.", name), c.Documentation)
+			if typ.Error {
 				g.writeErrorClass(tsName, c.Name, c.Fields, false)
 			} else {
 				g.writeInterface(tsName, c.Fields, "")
@@ -78,18 +78,14 @@ func (g *tsGenerator) writeTypes() {
 			continue
 		}
 
-		var (
-			sumName = names.Go(name)
-			sumDoc  = g.types[name].Documentation
-		)
-
+		sumName := names.Go(name)
 		var variantNames []string
-		for _, c := range ctors {
+		for _, c := range typ.Constructors {
 			variant := names.Go(c.Name)
 			variantNames = append(variantNames, variant)
 
 			g.doc(variant, c.Name, fmt.Sprintf("is the %s variant of %s.", c.Name, name), c.Documentation)
-			if g.types[name].Error {
+			if typ.Error {
 				g.writeErrorClass(variant, c.Name, c.Fields, true)
 			} else {
 				discriminator := fmt.Sprintf("type: %s;", strconv.Quote(c.Name))
@@ -98,7 +94,7 @@ func (g *tsGenerator) writeTypes() {
 			g.line("")
 		}
 
-		g.doc(sumName, name, fmt.Sprintf("is the sealed Plug sum %s.", name), sumDoc)
+		g.doc(sumName, name, fmt.Sprintf("is the %s sum type.", name), typ.Documentation)
 		declaration := fmt.Sprintf("export type %s = %s;", sumName, strings.Join(variantNames, " | "))
 		if len(declaration) <= 80 {
 			g.line("%s", declaration)
@@ -124,6 +120,7 @@ func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.Field
 		g.writeFields(fields)
 		g.line("}> {")
 	}
+	hasProps := tagged
 	if tagged {
 		g.line("  readonly type: %s = %s;", strconv.Quote(wireName), strconv.Quote(wireName))
 	}
@@ -131,6 +128,7 @@ func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.Field
 		if !g.errorField(f) {
 			continue
 		}
+		hasProps = true
 		var (
 			propName  = f.Name
 			fieldType = g.tsType(f.Type)
@@ -143,10 +141,12 @@ func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.Field
 			modifier = "override readonly"
 		}
 
-		g.docIndented(names.Go(f.Name), f.Name, fmt.Sprintf("is the %s schema field.", f.Name), f.Documentation)
+		g.docIndented(f.Name, f.Name, fmt.Sprintf("is the %s field.", f.Name), f.Documentation)
 		g.line("  %s %s: %s;", modifier, propName, fieldType)
 	}
-	g.line("")
+	if hasProps {
+		g.line("")
+	}
 
 	g.line("  constructor(")
 	g.line("    status: number,")
@@ -165,7 +165,7 @@ func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.Field
 		}
 		fieldType := g.tsType(f.Type)
 		if f.Name == "message" {
-			g.line("    this.message = (details?.message as %s) || message;", fieldType)
+			g.line("    this.message = (details?.message as %s) ?? message;", fieldType)
 		} else {
 			g.line("    this.%s = details?.%s as %s;", f.Name, f.Name, fieldType)
 		}
@@ -178,11 +178,7 @@ func (g *tsGenerator) writeErrorClass(name, wireName string, fields []plug.Field
 func (g *tsGenerator) errorField(f plug.Field) bool {
 	switch f.Name {
 	case "message":
-		base := f.Type.Name
-		if typ, ok := g.types[base]; ok {
-			base = typ.Underlying
-		}
-		return base == "string" && !f.Type.Optional
+		return g.underlyingPrimitive(f.Type.Name) == "string" && !f.Type.Optional
 	case "name", "stack", "status", "code", "details", "cause", "constructor", "__proto__",
 		"toString", "toLocaleString", "valueOf", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable":
 		return false
@@ -220,7 +216,7 @@ func (g *tsGenerator) writeFields(fields []plug.Field) {
 			propName += "?"
 		}
 
-		g.docIndented(names.Go(f.Name), f.Name, fmt.Sprintf("is the %s schema field.", f.Name), f.Documentation)
+		g.docIndented(f.Name, f.Name, fmt.Sprintf("is the %s field.", f.Name), f.Documentation)
 		g.line("  %s: %s;", propName, g.tsType(f.Type))
 	}
 }
@@ -313,12 +309,8 @@ func (g *tsGenerator) writeClient() {
 	if len(errorConstructors) > 0 {
 		g.line("      switch (code) {")
 		for _, c := range errorConstructors {
-			name := names.Go(c.Name)
-			if len(g.types[c.result].Constructors) == 1 {
-				name = names.Go(c.result)
-			}
 			g.line("        case %s:", strconv.Quote(c.Name))
-			g.line("          throw new %s(res.status, message, err?.details);", name)
+			g.line("          throw new %s(res.status, message, err?.details);", g.constructorGoName(c))
 		}
 		g.line("        default:")
 		g.line("          throw new HTTPError(res.status, code, message, err?.details);")
@@ -333,24 +325,24 @@ func (g *tsGenerator) writeClient() {
 	g.line("    return (await res.json()) as T;")
 	g.line("  }")
 
-	for _, http := range g.httpMethods {
+	for _, hm := range g.httpMethods {
 		g.line("")
-		g.writeClientMethod(http)
+		g.writeClientMethod(hm)
 	}
 	g.line("}")
 }
 
-func (g *tsGenerator) writeClientMethod(http httpMethod) {
+func (g *tsGenerator) writeClientMethod(hm httpMethod) {
 	var (
-		m           = http.method
-		binding     = http.binding
+		m           = hm.method
+		binding     = hm.binding
 		methodName  = names.TypeScriptMethod(m.Name)
 		reqTypeName = names.GoMethod(m.Name) + "Request"
 		hasReq      = len(m.Fields) > 0
-		isVoid      = m.Response.Name == "void" && m.Response.Element == nil && !m.Response.Optional
+		voidResp    = isVoid(m.Response)
 		resType     = "void"
 	)
-	if !isVoid {
+	if !voidResp {
 		resType = g.tsType(m.Response)
 		if m.Response.Optional {
 			resType += " | null"
@@ -358,15 +350,15 @@ func (g *tsGenerator) writeClientMethod(http httpMethod) {
 	}
 
 	var (
-		pathParams  = make([]string, 0, len(http.pathFields))
-		queryFields = http.queryFields
-		bodyFields  = http.bodyFields
+		pathParams  = make([]string, 0, len(hm.pathFields))
+		queryFields = hm.queryFields
+		bodyFields  = hm.bodyFields
 	)
-	for _, f := range http.pathFields {
-		pathParams = append(pathParams, f.Name)
+	for _, pf := range hm.pathFields {
+		pathParams = append(pathParams, pf.field.Name)
 	}
 
-	g.docIndented(methodName, m.Name, fmt.Sprintf("invokes %s via HTTP %s %s.", m.Name, binding.Verb, binding.Path), m.Documentation)
+	g.docIndented(methodName, m.Name, fmt.Sprintf("calls %s via HTTP %s %s.", m.Name, binding.Verb, binding.Path), m.Documentation)
 
 	allOptional := true
 	for _, f := range m.Fields {
@@ -388,55 +380,53 @@ func (g *tsGenerator) writeClientMethod(http httpMethod) {
 
 	var (
 		hasDestructured bool
-		optParts        []string
+		optPart         string
 	)
-
 	if len(queryFields) > 0 {
 		if len(pathParams) > 0 {
 			g.line("    const { %s, ...query } = req;", strings.Join(pathParams, ", "))
 			hasDestructured = true
-			optParts = append(optParts, "query")
+			optPart = "query"
 		} else {
-			optParts = append(optParts, "query: req")
+			optPart = "query: req"
 		}
 	} else if len(bodyFields) > 0 {
 		if len(pathParams) > 0 {
 			g.line("    const { %s, ...body } = req;", strings.Join(pathParams, ", "))
 			hasDestructured = true
-			optParts = append(optParts, "body")
+			optPart = "body"
 		} else {
-			optParts = append(optParts, "body: req")
+			optPart = "body: req"
 		}
 	}
 
-	pathExpr := ""
-	if len(pathParams) > 0 {
+	pathExpr := strconv.Quote(binding.Path)
+	if len(hm.pathFields) > 0 {
 		pathTemplate := escapeTemplate(binding.Path)
-		for _, param := range pathParams {
+		for _, pf := range hm.pathFields {
+			param := pf.field.Name
 			varRef := "req." + param
 			if hasDestructured {
 				varRef = param
 			}
-			placeholder := "{" + param + "}"
-			if strings.Contains(binding.Path, "{"+param+"...}") {
-				placeholder = "{" + param + "...}"
+			if pf.wildcard {
+				placeholder := "{" + param + "...}"
 				pathTemplate = strings.ReplaceAll(pathTemplate, placeholder, fmt.Sprintf("${String(%s ?? \"\").split(\"/\").map(encodeURIComponent).join(\"/\")}", varRef))
 			} else {
+				placeholder := "{" + param + "}"
 				pathTemplate = strings.ReplaceAll(pathTemplate, placeholder, fmt.Sprintf("${encodeURIComponent(String(%s))}", varRef))
 			}
 		}
 		pathExpr = "`" + pathTemplate + "`"
-	} else {
-		pathExpr = strconv.Quote(binding.Path)
 	}
 
 	callArgs := []string{strconv.Quote(binding.Verb), pathExpr}
-	if len(optParts) > 0 {
-		callArgs = append(callArgs, "{ "+strings.Join(optParts, ", ")+" }")
+	if optPart != "" {
+		callArgs = append(callArgs, "{ "+optPart+" }")
 	}
 
 	requestCall := "this.request"
-	if !isVoid {
+	if !voidResp {
 		requestCall += "<" + resType + ">"
 	}
 	call := fmt.Sprintf("return await %s(%s);", requestCall, strings.Join(callArgs, ", "))

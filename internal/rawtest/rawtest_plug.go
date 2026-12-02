@@ -7,9 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+
 	plug "go.astrophena.name/plug"
 	plugimpl "go.astrophena.name/plug/plugimpl"
-	"net"
 )
 
 const (
@@ -96,16 +97,13 @@ var Schema = plug.Schema{
 var errorsOpenError = plugimpl.ErrorCodec{
 	Match: matchOpenError,
 	Encode: func(enc *plugimpl.Encoder, err error) (uint32, bool) {
-		var v *OpenError
-		if !errors.As(err, &v) {
+		id, matched, ok := matchOpenError(err)
+		if !ok {
 			return 0, false
 		}
-		if v == nil {
-			enc.Unsupported("OpenError", v)
-			return 0, true
-		}
+		v := matched.(*OpenError)
 		plugimpl.StringCodec.Encode(enc, v.Reason)
-		return constructorIDDenied, true
+		return id, true
 	},
 	Decode: func(dec *plugimpl.Decoder, id uint32) error {
 		switch id {

@@ -47,11 +47,11 @@ type Value struct {
 
 func (*Value) plugChoice() {}
 
-// UnknownChoice preserves a sum constructor unknown to this schema generation.
+// UnknownChoice holds an unknown Choice constructor.
 type UnknownChoice struct {
-	// Constructor is the unfamiliar JSON constructor name.
+	// Constructor is the unknown JSON constructor name.
 	Constructor string
-	// Payload is the complete JSON object received from the server.
+	// Payload is the raw JSON object received from the server.
 	Payload jsontext.Value
 }
 
@@ -60,7 +60,7 @@ func (*UnknownChoice) plugChoice() {}
 // Problem indicates a failed operation.
 type Problem struct{}
 
-// Error returns the constructor name and fields.
+// Error returns the constructor name.
 func (*Problem) Error() string { return "oops" }
 
 // Record represents a record with collections and integers.
@@ -124,7 +124,7 @@ func (v Value) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// MarshalJSON returns the unfamiliar constructor's complete JSON object.
+// MarshalJSON returns the unknown constructor's raw JSON object.
 func (v UnknownChoice) MarshalJSON() ([]byte, error) { return v.Payload, nil }
 
 func decodeChoiceJSON(data []byte) (Choice, error) {
@@ -268,12 +268,7 @@ func WithHTTPClient(client *http.Client) ClientOption {
 
 // WithHeader adds a default header to all requests.
 func WithHeader(key, value string) ClientOption {
-	return func(c *Client) {
-		if c.headers == nil {
-			c.headers = make(http.Header)
-		}
-		c.headers.Add(key, value)
-	}
+	return func(c *Client) { c.headers.Add(key, value) }
 }
 
 // NewClient returns a new Client for baseURL.
@@ -302,9 +297,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, target any) 
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
 	}
-	if c.headers != nil {
-		req.Header = c.headers.Clone()
-	}
+	req.Header = c.headers.Clone()
 	if body != nil && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -319,28 +312,28 @@ func (c *Client) do(ctx context.Context, method, path string, body, target any) 
 		if readErr != nil {
 			return fmt.Errorf("read error response: %w", readErr)
 		}
-		var envelope struct {
+		var errBody struct {
 			Code    string         `json:"code"`
 			Message string         `json:"message"`
 			Details jsontext.Value `json:"details"`
 		}
-		json.Unmarshal(respBody, &envelope)
-		if appErr := c.decodeError(envelope.Code, envelope.Details); appErr != nil {
+		_ = json.Unmarshal(respBody, &errBody)
+		if appErr := c.decodeError(errBody.Code, errBody.Details); appErr != nil {
 			return appErr
 		}
-		msg := envelope.Message
+		msg := errBody.Message
 		if msg == "" {
 			msg = http.StatusText(resp.StatusCode)
 		}
 		return &HTTPError{
 			StatusCode: resp.StatusCode,
-			Code:       envelope.Code,
+			Code:       errBody.Code,
 			Message:    msg,
 			Body:       respBody,
 		}
 	}
 	if target == nil {
-		io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
 	}
 	if err := json.UnmarshalRead(resp.Body, target); err != nil {
@@ -353,8 +346,8 @@ func (*Client) decodeError(code string, details jsontext.Value) error {
 	switch code {
 	case "oops":
 		var appErr Problem
-		if len(details) > 0 && string(details) != "null" {
-			json.Unmarshal(details, &appErr)
+		if trimmed := bytes.TrimSpace(details); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			_ = json.Unmarshal(trimmed, &appErr)
 		}
 		return &appErr
 	default:
@@ -362,7 +355,7 @@ func (*Client) decodeError(code string, details jsontext.Value) error {
 	}
 }
 
-// Browse projects a repository and optional path.
+// Browse reads a repository and optional path.
 func (c *Client) Browse(ctx context.Context, req BrowseRequest) error {
 	path := "/repos/{repository}/contents/{path...}"
 	path = strings.ReplaceAll(path, "{repository}", url.PathEscape(string(req.Repository)))
@@ -419,7 +412,7 @@ func (c *Client) GetChoice(ctx context.Context) (Choice, error) {
 	data = bytes.TrimSpace(data)
 	decoded1, err := decodeChoiceJSON(data)
 	if err != nil {
-		return zero, fmt.Errorf("decode field response: %w", err)
+		return zero, fmt.Errorf("decode response: %w", err)
 	}
 	result = decoded1
 	return result, nil
@@ -442,7 +435,7 @@ func (c *Client) GetOptional(ctx context.Context) (Option[Choice], error) {
 		var decoded0 Choice
 		decoded2, err := decodeChoiceJSON(data)
 		if err != nil {
-			return zero, fmt.Errorf("decode field response: %w", err)
+			return zero, fmt.Errorf("decode response: %w", err)
 		}
 		decoded0 = decoded2
 		result = Some(decoded0)
@@ -467,19 +460,19 @@ func (c *Client) ListChoices(ctx context.Context) (Option[[][]Choice], error) {
 		var decoded0 [][]Choice
 		var items2 []jsontext.Value
 		if err := json.Unmarshal(data, &items2); err != nil {
-			return zero, fmt.Errorf("decode field response: %w", err)
+			return zero, fmt.Errorf("decode response: %w", err)
 		}
 		decoded0 = make([][]Choice, len(items2))
 		for index2 := range items2 {
 			var items3 []jsontext.Value
 			if err := json.Unmarshal(items2[index2], &items3); err != nil {
-				return zero, fmt.Errorf("decode field response: %w", err)
+				return zero, fmt.Errorf("decode response: %w", err)
 			}
 			decoded0[index2] = make([]Choice, len(items3))
 			for index3 := range items3 {
 				decoded4, err := decodeChoiceJSON(items3[index3])
 				if err != nil {
-					return zero, fmt.Errorf("decode field response: %w", err)
+					return zero, fmt.Errorf("decode response: %w", err)
 				}
 				decoded0[index2][index3] = decoded4
 			}
@@ -502,13 +495,13 @@ func (c *Client) ListEmpty(ctx context.Context) ([]Choice, error) {
 	data = bytes.TrimSpace(data)
 	var items1 []jsontext.Value
 	if err := json.Unmarshal(data, &items1); err != nil {
-		return zero, fmt.Errorf("decode field response: %w", err)
+		return zero, fmt.Errorf("decode response: %w", err)
 	}
 	result = make([]Choice, len(items1))
 	for index1 := range items1 {
 		decoded2, err := decodeChoiceJSON(items1[index1])
 		if err != nil {
-			return zero, fmt.Errorf("decode field response: %w", err)
+			return zero, fmt.Errorf("decode response: %w", err)
 		}
 		result[index1] = decoded2
 	}

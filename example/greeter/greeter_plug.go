@@ -12,6 +12,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+
 	plug "go.astrophena.name/plug"
 	plughttp "go.astrophena.name/plug/plughttp"
 	plugimpl "go.astrophena.name/plug/plugimpl"
@@ -66,11 +67,11 @@ func (e *NotFound) Error() string {
 	return fmt.Sprintf("notFound: id=%v", e.ID)
 }
 
-// UnknownLookupError preserves a sum constructor unknown to this schema generation.
+// UnknownLookupError holds an unknown LookupError constructor.
 type UnknownLookupError struct {
 	// ConstructorID is the unknown wire constructor ID.
 	ConstructorID uint32
-	// Payload is the uninterpreted constructor body.
+	// Payload is the raw constructor body.
 	Payload []byte
 }
 
@@ -97,11 +98,11 @@ type Guest struct{}
 
 func (*Guest) plugRole() {}
 
-// UnknownRole preserves a sum constructor unknown to this schema generation.
+// UnknownRole holds an unknown Role constructor.
 type UnknownRole struct {
 	// ConstructorID is the unknown wire constructor ID.
 	ConstructorID uint32
-	// Payload is the uninterpreted constructor body.
+	// Payload is the raw constructor body.
 	Payload []byte
 }
 
@@ -159,7 +160,7 @@ func (v NotFound) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// MarshalJSON preserves an unknown Plug constructor for diagnostics.
+// MarshalJSON encodes an unknown constructor as JSON.
 func (v UnknownLookupError) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Constructor   string `json:"type"`
@@ -212,7 +213,7 @@ func (v Admin) MarshalJSON() ([]byte, error) {
 // MarshalJSON includes the Plug constructor name in the type field.
 func (v Guest) MarshalJSON() ([]byte, error) { return []byte("{\"type\":\"guest\"}"), nil }
 
-// MarshalJSON preserves an unknown Plug constructor for diagnostics.
+// MarshalJSON encodes an unknown constructor as JSON.
 func (v UnknownRole) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Constructor   string `json:"type"`
@@ -498,35 +499,19 @@ var codecUserID = plugimpl.Codec[UserID]{
 var errorsLookupError = plugimpl.ErrorCodec{
 	Match: matchLookupError,
 	Encode: func(enc *plugimpl.Encoder, err error) (uint32, bool) {
-		var v LookupError
-		if !errors.As(err, &v) {
+		id, matched, ok := matchLookupError(err)
+		if !ok {
 			return 0, false
 		}
-		switch v := v.(type) {
+		switch v := matched.(type) {
 		case *Forbidden:
-			if v == nil {
-				enc.Unsupported("LookupError", v)
-				return 0, true
-			}
 			plugimpl.StringCodec.Encode(enc, v.Reason)
-			return constructorIDForbidden, true
 		case *NotFound:
-			if v == nil {
-				enc.Unsupported("LookupError", v)
-				return 0, true
-			}
 			codecUserID.Encode(enc, v.ID)
-			return constructorIDNotFound, true
 		case *UnknownLookupError:
-			if v == nil {
-				enc.Unsupported("LookupError", v)
-				return 0, true
-			}
 			enc.Raw(v.Payload)
-			return v.ConstructorID, true
-		default:
-			return 0, false
 		}
+		return id, true
 	},
 	Decode: func(dec *plugimpl.Decoder, id uint32) error {
 		switch id {

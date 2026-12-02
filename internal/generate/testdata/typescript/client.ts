@@ -28,10 +28,9 @@ export type Text = string;
 
 // OptionalError reports an error with an optional message.
 export class OptionalError extends HTTPError<{
-  // Message describes the application failure.
+  // message describes the application failure.
   message?: string;
 }> {
-
   constructor(
     status: number,
     message: string,
@@ -44,28 +43,27 @@ export class OptionalError extends HTTPError<{
 
 // Problem reports an error with fields that also name error metadata.
 export class Problem extends HTTPError<{
-  // Status contains the application status.
+  // status contains the application status.
   status: string;
-  // Name identifies the failed operation.
+  // name identifies the failed operation.
   name: number;
-  // Code marks an application failure.
+  // code marks an application failure.
   code: boolean;
-  // Details lists reasons for failure.
+  // details lists reasons for failure.
   details: string[];
-  // Stack contains application data.
+  // stack contains application data.
   stack: string;
-  // Cause describes the application failure.
+  // cause describes the application failure.
   cause: string;
-  // Constructor identifies the application object.
+  // constructor identifies the application object.
   constructor: string;
-  // Message contains an application code.
+  // message contains an application code.
   message: number;
-  // ToString contains application text.
+  // toString contains application text.
   toString: string;
-  // ValueOf contains the application value.
+  // valueOf contains the application value.
   valueOf: number;
 }> {
-
   constructor(
     status: number,
     message: string,
@@ -78,14 +76,14 @@ export class Problem extends HTTPError<{
 
 // TextError reports an error with a string message.
 export class TextError extends HTTPError<{
-  // Message describes the application failure.
+  // message describes the application failure.
   message: Text;
-  // Value identifies the failed value.
+  // value identifies the failed value.
   value: string;
 }> {
-  // Message describes the application failure.
+  // message describes the application failure.
   override readonly message: Text;
-  // Value identifies the failed value.
+  // value identifies the failed value.
   readonly value: string;
 
   constructor(
@@ -95,24 +93,24 @@ export class TextError extends HTTPError<{
   ) {
     super(status, "text", message, details as TextError["details"]);
     this.name = "TextError";
-    this.message = (details?.message as Text) || message;
+    this.message = (details?.message as Text) ?? message;
     this.value = details?.value as string;
   }
 }
 
 // GetRequest contains the request fields for typescript.get.
 export interface GetRequest {
-  // ID is the id schema field.
+  // id is the id field.
   id: string;
 }
 
 // BrowseRequest contains the request fields for wildcard.browse.
 export interface BrowseRequest {
-  // Repository names a repository.
+  // repository names a repository.
   repository: string;
-  // Path names a path, defaulting to the root.
+  // path names a path, defaulting to the root.
   path?: Path;
-  // Rev selects a revision.
+  // rev selects a revision.
   rev?: string;
 }
 
@@ -208,7 +206,7 @@ export class Client {
     return await this.request("GET", "/optional");
   }
 
-  // get invokes typescript.get via HTTP GET /`+(globalThis.literalExecuted=true)+`/${text}/\/{id}.
+  // get calls typescript.get via HTTP GET /`+(globalThis.literalExecuted=true)+`/${text}/\/{id}.
   async get(req: GetRequest): Promise<void> {
     return await this.request(
       "GET",
@@ -216,7 +214,7 @@ export class Client {
     );
   }
 
-  // browse projects a repository and optional path.
+  // browse reads a repository and optional path.
   async browse(req: BrowseRequest): Promise<void> {
     const { repository, path, ...query } = req;
     return await this.request(

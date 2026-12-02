@@ -45,21 +45,15 @@ func JSON(s plug.Schema) ([]byte, error) {
 		return strings.Compare(a.Name, b.Name)
 	})
 	for i, typ := range types {
-		var kind string
 		switch typ.Kind {
-		case plug.TypeNewtype:
-			kind = "newtype"
-		case plug.TypeRecord:
-			kind = "record"
-		case plug.TypeSum:
-			kind = "sum"
+		case plug.TypeNewtype, plug.TypeRecord, plug.TypeSum:
 		default:
 			return nil, fmt.Errorf("unknown schema type kind %d", typ.Kind)
 		}
 		document.Types[i] = jsonType{
 			Name:          typ.Name,
 			Documentation: typ.Documentation,
-			Kind:          kind,
+			Kind:          typ.Kind.String(),
 			Underlying:    typ.Underlying,
 			Error:         typ.Error,
 			Constructors:  make([]jsonConstructor, len(typ.Constructors)),

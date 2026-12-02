@@ -5,7 +5,6 @@
 package generate
 
 import (
-	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strconv"
@@ -20,17 +19,16 @@ func (g *goGenerator) writeJSON() {
 	}
 
 	for _, name := range g.groupNames {
-		ctors := g.types[name].Constructors
-		if len(ctors) < 2 {
+		if !g.isSum(name) {
 			continue
 		}
-
+		ctors := g.types[name].Constructors
 		goName := names.Go(name)
 		for _, c := range ctors {
 			variant := names.Go(c.Name)
 			g.line("// MarshalJSON includes the Plug constructor name in the type field.")
 			if len(c.Fields) == 0 {
-				encoded, _ := json.Marshal(map[string]string{"type": c.Name})
+				encoded := fmt.Sprintf(`{"type":%s}`, strconv.Quote(c.Name))
 				g.line("func (v %s) MarshalJSON() ([]byte, error) { return []byte(%q), nil }", variant, encoded)
 				g.line("")
 				continue
@@ -50,7 +48,7 @@ func (g *goGenerator) writeJSON() {
 
 		unknown := "Unknown" + goName
 		if g.native {
-			g.line("// MarshalJSON preserves an unknown Plug constructor for diagnostics.")
+			g.line("// MarshalJSON encodes an unknown constructor as JSON.")
 			g.line("func (v %s) MarshalJSON() ([]byte, error) {", unknown)
 			g.line("\treturn json.Marshal(struct {")
 			g.line("\t\tConstructor string `json:\"type\"`")
@@ -64,7 +62,7 @@ func (g *goGenerator) writeJSON() {
 			g.line("}")
 			g.line("")
 		} else {
-			g.line("// MarshalJSON returns the unfamiliar constructor's complete JSON object.")
+			g.line("// MarshalJSON returns the unknown constructor's raw JSON object.")
 			g.line("func (v %s) MarshalJSON() ([]byte, error) { return v.Payload, nil }", unknown)
 			g.line("")
 		}
@@ -103,10 +101,7 @@ func (g *goGenerator) writeJSON() {
 
 	for _, name := range g.groupNames {
 		for _, c := range g.types[name].Constructors {
-			targetName := names.Go(name)
-			if len(g.types[name].Constructors) > 1 {
-				targetName = names.Go(c.Name)
-			}
+			targetName := g.constructorGoName(constructor{Constructor: c, result: name})
 			g.writeJSONUnmarshal(targetName, c.Fields)
 		}
 	}
@@ -118,8 +113,8 @@ func (g *goGenerator) writeJSON() {
 	}
 }
 
-func (g *goGenerator) hasHTTPFields() bool {
-	return g.native && slices.ContainsFunc(g.methods, func(m plug.Method) bool {
+func (g *generator) hasHTTPFields() bool {
+	return slices.ContainsFunc(g.methods, func(m plug.Method) bool {
 		return len(m.HTTP) > 0 && len(m.Fields) > 0
 	})
 }
@@ -128,14 +123,14 @@ func (g *goGenerator) writeHTTPFields(name string, fields []plug.Field) {
 	g.line("func decode%sHTTP(fields map[string]jsontext.Value, v *%sRequest) error {", name, name)
 	var counter int
 	for _, field := range fields {
-		g.writeJSONDecode(field.Type, "v."+names.Go(field.Name), fmt.Sprintf("fields[%q]", field.Name), "\t", field.Name, "", &counter)
+		g.writeJSONDecode(field.Type, "v."+names.Go(field.Name), fmt.Sprintf("fields[%q]", field.Name), "\t", "field "+field.Name, "", &counter)
 	}
 	g.line("\treturn nil")
 	g.line("}")
 	g.line("")
 }
 
-func (g *goGenerator) hasSumFields() bool {
+func (g *generator) hasSumFields() bool {
 	for _, c := range g.constructors {
 		if g.fieldsContainSum(c.Fields) {
 			return true
@@ -182,7 +177,7 @@ func (g *goGenerator) writeJSONUnmarshal(name string, fields []plug.Field) {
 			raw    = "raw." + names.Go(f.Name)
 		)
 		if g.typeContainsSum(f.Type) {
-			g.writeJSONDecode(f.Type, target, raw, "\t", f.Name, "", &counter)
+			g.writeJSONDecode(f.Type, target, raw, "\t", "field "+f.Name, "", &counter)
 		} else {
 			g.line("\t%s = %s", target, raw)
 		}
@@ -192,7 +187,7 @@ func (g *goGenerator) writeJSONUnmarshal(name string, fields []plug.Field) {
 	g.line("")
 }
 
-func (g *goGenerator) writeJSONDecode(ref plug.TypeExpr, target, raw, indent, fieldName, errorPrefix string, counter *int) {
+func (g *goGenerator) writeJSONDecode(ref plug.TypeExpr, target, raw, indent, label, errorPrefix string, counter *int) {
 	if ref.Optional {
 		var (
 			inner   = ref
@@ -205,7 +200,7 @@ func (g *goGenerator) writeJSONDecode(ref plug.TypeExpr, target, raw, indent, fi
 		g.line("%s\t%s = %s{}", indent, target, g.goType(ref))
 		g.line("%s} else {", indent)
 		g.line("%s\tvar %s %s", indent, decoded, g.goType(inner))
-		g.writeJSONDecode(inner, decoded, raw, indent+"\t", fieldName, errorPrefix, counter)
+		g.writeJSONDecode(inner, decoded, raw, indent+"\t", label, errorPrefix, counter)
 		g.line("%s\t%s = %sSome(%s)", indent, target, g.optPrefix, decoded)
 		g.line("%s}", indent)
 		return
@@ -220,28 +215,28 @@ func (g *goGenerator) writeJSONDecode(ref plug.TypeExpr, target, raw, indent, fi
 
 		g.line("%svar %s []jsontext.Value", indent, items)
 		g.line("%sif err := json.Unmarshal(%s, &%s); err != nil {", indent, raw, items)
-		g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode field "+fieldName+": %w")
+		g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode "+label+": %w")
 		g.line("%s}", indent)
 		g.line("%s%s = make(%s, len(%s))", indent, target, g.goType(ref), items)
 		g.line("%sfor %s := range %s {", indent, index, items)
-		g.writeJSONDecode(*ref.Element, target+"["+index+"]", items+"["+index+"]", indent+"\t", fieldName, errorPrefix, counter)
+		g.writeJSONDecode(*ref.Element, target+"["+index+"]", items+"["+index+"]", indent+"\t", label, errorPrefix, counter)
 		g.line("%s}", indent)
 		return
 	}
 
-	if len(g.types[ref.Name].Constructors) > 1 {
+	if g.isSum(ref.Name) {
 		*counter++
 		decoded := fmt.Sprintf("decoded%d", *counter)
 
 		g.line("%s%s, err := decode%sJSON(%s)", indent, decoded, names.Go(ref.Name), raw)
 		g.line("%sif err != nil {", indent)
-		g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode field "+fieldName+": %w")
+		g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode "+label+": %w")
 		g.line("%s}", indent)
 		g.line("%s%s = %s", indent, target, decoded)
 		return
 	}
 
 	g.line("%sif err := json.Unmarshal(%s, &%s); err != nil {", indent, raw, target)
-	g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode field "+fieldName+": %w")
+	g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode "+label+": %w")
 	g.line("%s}", indent)
 }

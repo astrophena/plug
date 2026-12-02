@@ -5,6 +5,7 @@
 package generate
 
 import (
+	"bytes"
 	"flag"
 	"os"
 	"testing"
@@ -39,10 +40,26 @@ func TestGolden(t *testing.T) {
 }
 
 func TestComments(t *testing.T) {
-	var e emitter
-	e.comments("  ", []string{"a\nb\rc\r\nd\u2028e\u2029f"})
+	var w codeWriter
+	w.comments("  ", []string{"a\nb\rc\r\nd\u2028e\u2029f"})
 
-	testutil.AssertEqual(t, e.buf.String(), "  // a\n  // b\n  // c\n  // d\n  // e\n  // f\n")
+	testutil.AssertEqual(t, w.buf.String(), "  // a\n  // b\n  // c\n  // d\n  // e\n  // f\n")
+}
+
+func TestJSONEmpty(t *testing.T) {
+	got, err := JSON(mustParse(t, "package empty"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if bytes.Contains(got, []byte("null")) {
+		t.Fatalf("empty collections encoded as null:\n%s", got)
+	}
+	for _, want := range []string{`"documentation": ""`, `"permissions": []`} {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Errorf("missing JSON field %s", want)
+		}
+	}
 }
 
 func TestDocLines(t *testing.T) {

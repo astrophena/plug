@@ -28,11 +28,11 @@ export type ItemID = number;
 
 // Invalid indicates that an item request was invalid.
 export class Invalid extends HTTPError<{
-  // Reason contains the failure reason.
+  // reason contains the failure reason.
   reason: string;
 }> {
   readonly type: "invalid" = "invalid";
-  // Reason contains the failure reason.
+  // reason contains the failure reason.
   readonly reason: string;
 
   constructor(
@@ -48,11 +48,11 @@ export class Invalid extends HTTPError<{
 
 // NotFound indicates that an item was not found.
 export class NotFound extends HTTPError<{
-  // ID identifies the missing item.
+  // id identifies the missing item.
   id: ItemID;
 }> {
   readonly type: "notFound" = "notFound";
-  // ID identifies the missing item.
+  // id identifies the missing item.
   readonly id: ItemID;
 
   constructor(
@@ -72,7 +72,7 @@ export type APIError = Invalid | NotFound;
 // Left represents the left choice.
 export interface Left {
   type: "left";
-  // Label contains the choice label.
+  // label contains the choice label.
   label: string;
 }
 
@@ -86,24 +86,24 @@ export type Choice = Left | Right;
 
 // Item represents an item.
 export interface Item {
-  // ID identifies the item.
+  // id identifies the item.
   id: ItemID;
-  // Labels contains item labels.
+  // labels contains item labels.
   labels: string[];
-  // Values contains nested values.
+  // values contains nested values.
   values: number[][];
-  // Choice selects the item choice.
+  // choice selects the item choice.
   choice: Choice;
-  // Note contains an optional note.
+  // note contains an optional note.
   note?: string;
 }
 
 // OpenError reports that a stream could not be opened.
 export class OpenError extends HTTPError<{
-  // Reason describes the failure.
+  // reason describes the failure.
   reason: string;
 }> {
-  // Reason describes the failure.
+  // reason describes the failure.
   readonly reason: string;
 
   constructor(
@@ -119,27 +119,27 @@ export class OpenError extends HTTPError<{
 
 // GetRequest contains the request fields for golden.get.
 export interface GetRequest {
-  // ID identifies the item.
+  // id identifies the item.
   //
   // Use the ItemID from golden.update.
   id: ItemID;
-  // Labels filters item labels.
+  // labels filters item labels.
   labels?: string[];
-  // Token carries an opaque token.
+  // token carries an opaque token.
   token?: string;
 }
 
 // ListItemsRequest contains the request fields for golden.listItems.
 export interface ListItemsRequest {
-  // Limit caps the number of returned items.
+  // limit caps the number of returned items.
   limit?: number;
 }
 
 // UpdateRequest contains the request fields for golden.update.
 export interface UpdateRequest {
-  // ID identifies the item.
+  // id identifies the item.
   id: ItemID;
-  // Item contains the replacement item.
+  // item contains the replacement item.
   item: Item;
 }
 
