@@ -24,18 +24,18 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 		inner := t
 		inner.Optional = false
 		v, err := s.coerce(v, inner)
+		if err != nil {
+			return value{}, err
+		}
 		v.typ = &t
-		return v, err
+		return v, nil
 	}
 
-	bad := func() (value, error) {
-		return value{}, fmt.Errorf("expected %s, got %s", schemaType(t), typeName(v))
-	}
-
-	if t.Kind == plug.TypeExprList {
+	switch t.Kind {
+	case plug.TypeExprList:
 		xs, ok := v.data.([]value)
 		if !ok {
-			return bad()
+			return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
 		}
 		out := make([]value, len(xs))
 		for i, x := range xs {
@@ -49,64 +49,73 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 			data: out,
 			typ:  &t,
 		}, nil
+	case plug.TypeExprNamed:
+		return s.coerceNamed(v, t)
+	default:
+		return coercePrimitive(v, t)
 	}
+}
 
-	if t.Kind == plug.TypeExprNamed {
-		typ := s.types[t.Name]
-		if typ == nil {
-			return value{}, fmt.Errorf("unknown schema type %q", t.Name)
+func (s *session) coerceNamed(v value, t plug.TypeExpr) (value, error) {
+	typ := s.types[t.Name]
+	if typ == nil {
+		return value{}, fmt.Errorf("unknown schema type %q", t.Name)
+	}
+	if v.typ != nil && v.typ.Kind == plug.TypeExprNamed && v.typ.Name != t.Name {
+		return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
+	}
+	if typ.Kind == plug.TypeNewtype {
+		v, err := s.coerce(v, plugimpl.PrimitiveType(typ.Underlying))
+		if err != nil {
+			return value{}, err
 		}
-		if v.typ != nil && v.typ.Kind == plug.TypeExprNamed && v.typ.Name != t.Name {
-			return bad()
+		v.typ = &t
+		return v, nil
+	}
+	r, ok := v.data.(*record)
+	if !ok {
+		return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
+	}
+	for _, ctor := range typ.Constructors {
+		if r.ctor != ctor.Name && !(r.ctor == "" && len(typ.Constructors) == 1) {
+			continue
 		}
-		if typ.Kind == plug.TypeNewtype {
-			v, err := s.coerce(v, plug.TypeExpr{
-				Kind: plug.TypeExprPrimitive,
-				Name: typ.Underlying,
+		out := &record{
+			ctor: ctor.Name,
+		}
+		for _, f := range r.fields {
+			if !slices.ContainsFunc(ctor.Fields, func(want plug.Field) bool {
+				return f.name == want.Name
+			}) {
+				return value{}, fmt.Errorf("%s: unknown field %q", t.Name, f.name)
+			}
+		}
+		for _, f := range ctor.Fields {
+			x, found := r.lookup(f.Name)
+			if !found && !f.Type.Optional {
+				return value{}, fmt.Errorf("%s: missing field %q", t.Name, f.Name)
+			}
+			x, err := s.coerce(x, f.Type)
+			if err != nil {
+				return value{}, fmt.Errorf("%s: %w", f.Name, err)
+			}
+			out.fields = append(out.fields, field{
+				name:  f.Name,
+				value: x,
 			})
-			v.typ = &t
-			return v, err
 		}
-		r, ok := v.data.(*record)
-		if !ok {
-			return bad()
-		}
-		for _, ctor := range typ.Constructors {
-			if r.ctor != ctor.Name && !(r.ctor == "" && len(typ.Constructors) == 1) {
-				continue
-			}
-			out := &record{
-				ctor: ctor.Name,
-			}
-			for _, f := range r.fields {
-				if !slices.ContainsFunc(ctor.Fields, func(want plug.Field) bool {
-					return f.name == want.Name
-				}) {
-					return value{}, fmt.Errorf("%s: unknown field %q", t.Name, f.name)
-				}
-			}
-			for _, f := range ctor.Fields {
-				x, found := r.lookup(f.Name)
-				if !found && !f.Type.Optional {
-					return value{}, fmt.Errorf("%s: missing field %q", t.Name, f.Name)
-				}
-				x, err := s.coerce(x, f.Type)
-				if err != nil {
-					return value{}, fmt.Errorf("%s: %w", f.Name, err)
-				}
-				out.fields = append(out.fields, field{
-					name:  f.Name,
-					value: x,
-				})
-			}
-			return value{
-				data: out,
-				typ:  &t,
-			}, nil
-		}
-		return bad()
+		return value{
+			data: out,
+			typ:  &t,
+		}, nil
 	}
+	return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
+}
 
+func coercePrimitive(v value, t plug.TypeExpr) (value, error) {
+	bad := func() (value, error) {
+		return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
+	}
 	switch t.Name {
 	case "void":
 		if v.data != nil {
@@ -208,36 +217,42 @@ func (s *session) codec(t plug.TypeExpr) plugimpl.Codec[value] {
 	case t.Kind == plug.TypeExprNamed:
 		typ := s.types[t.Name]
 		if typ.Kind == plug.TypeNewtype {
-			c = s.codec(plug.TypeExpr{
-				Kind: plug.TypeExprPrimitive,
-				Name: typ.Underlying,
-			})
+			c = s.codec(plugimpl.PrimitiveType(typ.Underlying))
 			break
 		}
 
-		codecs := make(map[string]plugimpl.Codec[value])
+		type ctorCodec struct {
+			name  string
+			id    uint32
+			codec plugimpl.Codec[value]
+		}
+		byName := make(map[string]ctorCodec, len(typ.Constructors))
+		byID := make(map[uint32]ctorCodec, len(typ.Constructors))
 		for _, ctor := range typ.Constructors {
-			codecs[ctor.Name] = s.fieldsCodec(ctor.Fields)
+			cc := ctorCodec{
+				name:  ctor.Name,
+				id:    ctor.ID,
+				codec: s.fieldsCodec(ctor.Fields),
+			}
+			byName[ctor.Name] = cc
+			byID[ctor.ID] = cc
 		}
 		c = plugimpl.Codec[value]{
 			Encode: func(e *plugimpl.Encoder, v value) {
 				r := v.data.(*record)
-				for _, ctor := range typ.Constructors {
-					if ctor.Name != r.ctor {
-						continue
-					}
-
-					var mark int
-					if typ.Kind == plug.TypeSum {
-						mark = e.BeginSum(ctor.ID)
-					} else {
-						mark = e.BeginRecord()
-					}
-					codecs[ctor.Name].Encode(e, v)
-					e.EndValue(mark)
+				cc, ok := byName[r.ctor]
+				if !ok {
+					e.Fail(fmt.Errorf("unknown %s constructor %q", typ.Name, r.ctor))
 					return
 				}
-				e.Fail(fmt.Errorf("unknown %s constructor %q", typ.Name, r.ctor))
+				var mark int
+				if typ.Kind == plug.TypeSum {
+					mark = e.BeginSum(cc.id)
+				} else {
+					mark = e.BeginRecord()
+				}
+				cc.codec.Encode(e, v)
+				e.EndValue(mark)
 			},
 			Decode: func(d *plugimpl.Decoder) value {
 				var (
@@ -250,21 +265,18 @@ func (s *session) codec(t plug.TypeExpr) plugimpl.Codec[value] {
 					mark = d.BeginRecord()
 					id = typ.Constructors[0].ID
 				}
-
-				for _, ctor := range typ.Constructors {
-					if ctor.ID != id {
-						continue
-					}
-					v := codecs[ctor.Name].Decode(d)
-					if d.Err() != nil {
-						return value{}
-					}
-					v.data.(*record).ctor = ctor.Name
-					d.FinishValue(mark)
-					return v
+				cc, ok := byID[id]
+				if !ok {
+					d.UnknownConstructor(typ.Name, id)
+					return value{}
 				}
-				d.UnknownConstructor(typ.Name, id)
-				return value{}
+				v := cc.codec.Decode(d)
+				if d.Err() != nil {
+					return value{}
+				}
+				v.data.(*record).ctor = cc.name
+				d.FinishValue(mark)
+				return v
 			},
 		}
 	default:
@@ -399,30 +411,40 @@ type appError struct {
 func (e *appError) Error() string { return format(e.value, 0) }
 
 func (s *session) errorCodec(name string) plugimpl.ErrorCodec {
+	type errCtor struct {
+		name  string
+		codec plugimpl.Codec[value]
+	}
+	var byID map[uint32]errCtor
+	if typ := s.types[name]; typ != nil {
+		byID = make(map[uint32]errCtor, len(typ.Constructors))
+		for _, ctor := range typ.Constructors {
+			byID[ctor.ID] = errCtor{
+				name:  ctor.Name,
+				codec: s.fieldsCodec(ctor.Fields),
+			}
+		}
+	}
 	return plugimpl.ErrorCodec{
 		Decode: func(d *plugimpl.Decoder, id uint32) error {
-			if typ := s.types[name]; typ != nil {
-				for _, ctor := range typ.Constructors {
-					if ctor.ID != id {
-						continue
-					}
-					v := s.fieldsCodec(ctor.Fields).Decode(d)
-					if !plugimpl.Reserve[appError](d, 1) || !plugimpl.Reserve[plug.TypeExpr](d, 1) {
-						return nil
-					}
-					v.data.(*record).ctor = ctor.Name
-					v.typ = &plug.TypeExpr{
-						Kind: plug.TypeExprNamed,
-						Name: name,
-					}
-					d.IgnoreRemaining()
-					return &appError{
-						value: v,
-					}
-				}
+			ec, ok := byID[id]
+			if !ok {
+				d.UnknownConstructor(name, id)
+				return nil
 			}
-			d.UnknownConstructor(name, id)
-			return nil
+			v := ec.codec.Decode(d)
+			if !plugimpl.Reserve[appError](d, 1) || !plugimpl.Reserve[plug.TypeExpr](d, 1) {
+				return nil
+			}
+			v.data.(*record).ctor = ec.name
+			v.typ = &plug.TypeExpr{
+				Kind: plug.TypeExprNamed,
+				Name: name,
+			}
+			d.IgnoreRemaining()
+			return &appError{
+				value: v,
+			}
 		},
 	}
 }

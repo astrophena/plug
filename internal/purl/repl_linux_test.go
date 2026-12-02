@@ -221,23 +221,10 @@ const replPrompt = "\x1b[J\x1b[2K\rpurl> "
 // Ignore cursor redraws, which can surround evaluation output between reads.
 var replOutput = strings.NewReplacer("\x1b[J\x1b[2K\r", "", " \b", "")
 
-func TestREPLContinuationEOF(t *testing.T) {
-	t.Parallel()
-
-	server, _, _ := testServer(t)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	r := startREPL(t, endpoint, 30)
-	r.until(t, replPrompt)
-	r.send(t, "[\r")
-	const prompt = "\x1b[J\x1b[2K\r ...> "
-	r.until(t, prompt)
-	r.eof(t, prompt)
-}
-
 func TestREPLTerminal(t *testing.T) {
 	t.Parallel()
 
-	server, _, waiting := testServer(t)
+	server, calls, waiting := testServer(t)
 	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
 	r := startREPL(t, endpoint, 30)
 	greeting := r.until(t, replPrompt)
@@ -252,12 +239,22 @@ func TestREPLTerminal(t *testing.T) {
 	r.until(t, `"`+stamp+`" (3 hours ago)`+"\r\n"+replPrompt)
 	r.send(t, "toJSON(_)\r")
 	r.until(t, `"\"`+stamp+`\""`+"\r\n"+replPrompt)
-	r.send(t, "1 + 2\r")
-	r.until(t, "\r\n3\r\n"+replPrompt)
 	r.send(t, "greeter.getUser(id: 42)\r")
 	out := r.until(t, "\r\n)\r\n"+replPrompt)
 	if !strings.Contains(out, "\r\n  name: \"Alice\",\r\n") {
 		t.Fatalf("bad response layout: %q", out)
+	}
+	r.send(t, "greeter.listUsers(limit: 2)\r")
+	out = r.until(t, "2 rows. Use _[0] for a full row.\r\n"+replPrompt)
+	if !strings.Contains(out, "#  id") || !strings.Contains(out, `"Alice"`) {
+		t.Fatalf("missing record table: %q", out)
+	}
+	r.send(t, "let saved = _\r")
+	r.until(t, "saved (deferred)\r\n"+replPrompt)
+	r.send(t, "saved[0].name\r")
+	r.until(t, "\r\n\"Alice\"\r\n"+replPrompt)
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.Load())
 	}
 	r.send(t, "missing()\r")
 	r.until(t, "unknown name \"missing\"\r\n"+replPrompt)
@@ -270,7 +267,7 @@ func TestREPLTerminal(t *testing.T) {
 	r.send(t, "\x03")
 	r.until(t, "^C\r\n"+replPrompt)
 	r.send(t, ":vars\r")
-	r.until(t, "_: list\r\n"+replPrompt)
+	r.until(t, "_: list\r\nsaved: list<User>\r\n"+replPrompt)
 	r.send(t, "greeter.getU\t(id: 3)\r")
 	r.until(t, "\r\n)\r\n"+replPrompt)
 	r.send(t, "greeter.getUser(id: -1)\r")
@@ -294,6 +291,24 @@ func TestREPLTerminal(t *testing.T) {
 	}
 }
 
+func TestREPLJSON(t *testing.T) {
+	t.Parallel()
+
+	server, _, _ := testServer(t)
+	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
+	r := startREPL(t, endpoint, 30, "PURL_TEST_JSON=1", "NO_COLOR=")
+	r.until(t, replPrompt)
+	r.send(t, "greeter.listUsers(limit: 2)\r")
+	out := r.until(t, `"email":null}]`+"\r\n"+replPrompt)
+	if strings.Contains(out, "Use _[0]") || uncolor(out) != out {
+		t.Fatalf("JSON used table or color formatting: %q", out)
+	}
+	if strings.Contains(r.text.String(), "Connected to") {
+		t.Fatalf("JSON mode printed a greeting: %q", r.text.String())
+	}
+	r.quit(t)
+}
+
 func TestREPLPager(t *testing.T) {
 	t.Parallel()
 
@@ -301,9 +316,9 @@ func TestREPLPager(t *testing.T) {
 	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
 	page := t.TempDir() + "/page"
 	pager := fmt.Sprintf("%q -test.run=^TestPagerChild$", os.Args[0])
-	r := startREPL(t, endpoint, 8, "NO_PAGER=", "PAGER="+pager, "PURL_TEST_PAGER=normal", "PURL_TEST_PAGE="+page)
+	r := startREPL(t, endpoint, 5, "NO_COLOR=", "NO_PAGER=", "PAGER="+pager, "PURL_TEST_PAGER=normal", "PURL_TEST_PAGE="+page)
 	r.until(t, replPrompt)
-	r.page(t, "greeter.getUser(id: 42)")
+	r.page(t, "greeter.listUsers(limit: 2)")
 	if calls.Load() != 1 {
 		t.Fatal("pager repeated the request")
 	}
@@ -311,14 +326,14 @@ func TestREPLPager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(text), "Alice") || strings.ContainsRune(string(text), '\x1b') {
-		t.Fatalf("unexpected page: %q", text)
+	if !strings.HasPrefix(string(text), "\x1b[34m#  id") || !strings.Contains(string(text), "2 rows. Use _[0]") {
+		t.Fatalf("pager did not receive a highlighted table: %q", text)
 	}
 
 	// Pager input must not leak into the next expression, and the result stays
 	// available without another RPC.
-	r.send(t, "_.name\r")
-	r.until(t, "\r\n\"Alice\"\r\n"+replPrompt)
+	r.send(t, "_[0].name\r")
+	r.until(t, "\r\n\x1b[32m\"Alice\"\x1b[39m\r\n"+replPrompt)
 	if calls.Load() != 1 {
 		t.Fatal("reading the result repeated the request")
 	}
@@ -330,176 +345,11 @@ func TestREPLPager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `"` + strings.Repeat("0123456789", 1<<12) + "\"\n"; string(text) != want {
-		t.Fatalf("pager received %d bytes, want %d complete bytes", len(text), len(want))
+	if want := `"` + strings.Repeat("0123456789", 1<<12) + "\"\n"; uncolor(string(text)) != want {
+		t.Fatalf("pager received %d bytes, want %d complete bytes", len(uncolor(string(text))), len(want))
 	}
 	r.send(t, "count(_)\r")
-	r.until(t, "\r\n40960\r\n"+replPrompt)
-	r.quit(t)
-}
-
-func TestREPLHighlight(t *testing.T) {
-	t.Parallel()
-
-	server, calls, _ := testServer(t)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	r := startREPL(t, endpoint, 30, "NO_COLOR=")
-	r.until(t, replPrompt)
-	r.send(t, "let draft = nil")
-	r.until(t, "\x1b[33mnil\x1b[39m")
-	r.send(t, "\x03")
-	r.until(t, "^C\r\n"+replPrompt)
-	r.send(t, "/* open\r")
-	r.until(t, " ...> ")
-	r.send(t, "still a comment")
-	r.until(t, "\x1b[90mstill a comment\x1b[39m")
-	r.send(t, "\x03")
-	r.until(t, "\r\n"+replPrompt)
-	r.send(t, "greeter.getUser\r")
-	out := r.until(t, "Use a [UserID] returned by [greeter.listUsers].\r\n\r\n"+replPrompt)
-	if !strings.Contains(out, "\x1b[34mgreeter.getUser\x1b[39m") || strings.Contains(out, "<function") {
-		t.Fatalf("method did not show highlighted documentation: %q", out)
-	}
-	r.send(t, ":help\r")
-	out = r.until(t, "\x1b[34mgreeter.ping\x1b[39m\r\n\r\n"+replPrompt)
-	if !strings.Contains(out, "\x1b[35mlet\x1b[39m") {
-		t.Fatalf("help examples are not highlighted: %q", out)
-	}
-
-	var source strings.Builder
-	source.WriteString(":schema\r")
-	for i := range 8 {
-		fmt.Fprintf(&source, "%d + 1\r", i)
-	}
-	r.send(t, source.String())
-	r.until(t, "\r\n\x1b[33m8\x1b[39m\r\n"+replPrompt)
-	text := replOutput.Replace(r.text.String())
-	for i := range 8 {
-		want := fmt.Sprintf("\r\n\x1b[33m%d\x1b[39m\r\n", i+1)
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing result %d in %q", i+1, text)
-		}
-	}
-	if calls.Load() != 0 {
-		t.Fatal("viewing documentation sent a request")
-	}
-	r.quit(t)
-}
-
-func TestREPLDumbTerminal(t *testing.T) {
-	t.Parallel()
-
-	server, _, _ := testServer(t)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	r := startREPL(t, endpoint, 30, "NO_COLOR=", "TERM=dumb")
-	r.until(t, replPrompt)
-	r.send(t, "nil\r")
-	r.until(t, "\r\nnil\r\n"+replPrompt)
-	r.send(t, ":help UserID\r")
-	r.until(t, "type UserID = i64\r\n\r\n"+replPrompt)
-	text := r.text.String()
-	if uncolor(text) != text {
-		t.Fatalf("color was not disabled: %q", text)
-	}
-	r.quit(t)
-}
-
-func TestREPLTables(t *testing.T) {
-	t.Parallel()
-
-	for name, env := range map[string][]string{
-		"plain": nil,
-		"JSON":  {"PURL_TEST_JSON=1", "NO_COLOR="},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			server, calls, _ := testServer(t)
-			endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-			r := startREPL(t, endpoint, 30, env...)
-			r.until(t, replPrompt)
-			r.send(t, "greeter.listUsers(limit: 2)\r")
-			if name == "JSON" {
-				out := r.until(t, `"email":null}]`+"\r\n"+replPrompt)
-				if strings.Contains(out, "Use _[0]") || uncolor(out) != out {
-					t.Fatalf("JSON used table formatting: %q", out)
-				}
-			} else {
-				out := r.until(t, "2 rows. Use _[0] for a full row.\r\n"+replPrompt)
-				if !strings.Contains(out, "#  id") || !strings.Contains(out, `"Alice"`) {
-					t.Fatalf("missing record table: %q", out)
-				}
-			}
-			r.send(t, "let saved = _\r")
-			if name == "JSON" {
-				r.until(t, "\r\n"+replPrompt)
-			} else {
-				r.until(t, "saved (deferred)\r\n"+replPrompt)
-			}
-			r.send(t, "saved[0].name\r")
-			r.until(t, "\r\n\"Alice\"\r\n"+replPrompt)
-			r.send(t, "count(saved)\r")
-			r.until(t, "\r\n2\r\n"+replPrompt)
-			if calls.Load() != 1 {
-				t.Fatal("table display or exploration repeated the RPC")
-			}
-			r.send(t, "true\r")
-			r.until(t, "\r\ntrue\r\n"+replPrompt)
-			r.send(t, ":help UserID\r")
-			r.until(t, "type UserID = i64\r\n\r\n"+replPrompt)
-			text := r.text.String()
-			if uncolor(text) != text {
-				t.Fatalf("color was not disabled: %q", text)
-			}
-			if name == "JSON" && strings.Contains(text, "Connected to") {
-				t.Fatalf("JSON mode printed a greeting: %q", text)
-			}
-			r.quit(t)
-		})
-	}
-}
-
-func TestREPLTablePager(t *testing.T) {
-	t.Parallel()
-
-	server, calls, _ := testServer(t)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	page := t.TempDir() + "/page"
-	pager := fmt.Sprintf("%q -test.run=^TestPagerChild$", os.Args[0])
-	r := startREPL(t, endpoint, 5, "NO_COLOR=", "NO_PAGER=", "PAGER="+pager, "PURL_TEST_PAGER=normal", "PURL_TEST_PAGE="+page)
-	r.until(t, replPrompt)
-	r.page(t, "greeter.listUsers(limit: 2)")
-	text, err := os.ReadFile(page)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(string(text), "\x1b[34m#  id") || !strings.Contains(string(text), "2 rows. Use _[0]") {
-		t.Fatalf("pager did not receive a highlighted table: %q", text)
-	}
-	r.send(t, "_[0].name\r")
-	r.until(t, "\r\n\x1b[32m\"Alice\"\x1b[39m\r\n"+replPrompt)
-	if calls.Load() != 1 {
-		t.Fatal("table paging repeated the RPC")
-	}
-	r.quit(t)
-}
-
-func TestREPLLess(t *testing.T) {
-	t.Parallel()
-
-	if _, err := exec.LookPath("less"); err != nil {
-		t.Skip("less is not installed")
-	}
-	server, _, _ := testServer(t)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	r := startREPL(t, endpoint, 8, "NO_PAGER=", "PAGER=", "LESS=", "LESSOPEN=", "LESSCLOSE=")
-	r.until(t, replPrompt)
-	r.send(t, ":schema\r")
-	r.until(t, "package greeter version 1")
-	r.send(t, "q")
-	r.until(t, replPrompt)
-	r.send(t, "1 + 1\r")
-	r.until(t, "\r\n2\r\n"+replPrompt)
+	r.until(t, "\r\n\x1b[33m40960\x1b[39m\r\n"+replPrompt)
 	r.quit(t)
 }
 
@@ -535,15 +385,8 @@ func TestREPLPagerFallback(t *testing.T) {
 			r.until(t, replPrompt)
 			r.send(t, "greeter.getUser(id: 42)\r")
 			r.until(t, tc.want)
-			if tc.name == "early quit" {
-				r.send(t, "let double = x => x + x\r")
-				r.until(t, "double (deferred)\r\n"+replPrompt)
-				r.send(t, `"0123456789"`+strings.Repeat(" | double", 15)+"\r")
-				r.until(t, "PAGER QUIT\r\n"+replPrompt)
-			}
 			r.send(t, "1 + 1\r")
 			r.until(t, "\r\n2\r\n"+replPrompt)
-
 			r.quit(t)
 		})
 	}

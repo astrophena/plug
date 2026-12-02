@@ -132,7 +132,7 @@ func TestFormatTimestamp(t *testing.T) {
 				t.Fatalf("formatted timestamp = %q, want %q", got, want)
 			}
 			if got := format(v, 0); got != `"`+tc.text+`"` {
-				t.Fatalf("batch timestamp changed: %s", got)
+				t.Fatalf("script timestamp changed: %s", got)
 			}
 			if got, err := marshalJSON(v); err != nil || got != `"`+tc.text+`"` {
 				t.Fatalf("JSON timestamp = %s, %v", got, err)

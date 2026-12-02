@@ -25,7 +25,6 @@ type session struct {
 	types  map[string]*plug.Type
 	env    *scope
 	depth  int
-	names  map[string]*binding // Lookups in the current top-level scope only.
 }
 
 type scope struct {
@@ -184,31 +183,10 @@ func (env *scope) lookup(name string) (*binding, bool) {
 }
 
 func (s *session) bind(name string, b *binding) {
-	if _, cached := s.names[name]; cached {
-		s.names[name] = b
-	}
 	s.env = &scope{
 		parent:   s.env,
 		bindings: map[string]*binding{name: b},
 	}
-}
-
-func (s *session) lookup(env *scope, name string) (*binding, bool) {
-	if env != s.env {
-		return env.lookup(name)
-	}
-	if b, cached := s.names[name]; cached {
-		return b, true
-	}
-	b, found := env.lookup(name)
-	if !found {
-		return nil, false
-	}
-	if s.names == nil {
-		s.names = make(map[string]*binding)
-	}
-	s.names[name] = b
-	return b, true
 }
 
 func (s *session) execute(ctx context.Context, st stmt) (value, bool, error) {
@@ -285,8 +263,8 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 		)
 
 		switch n := x.node.(type) {
-		case *literalExpr:
-			return n.load()
+		case literalExpr:
+			return n.value, nil
 		case nameExpr:
 			switch n.name {
 			case "nil", "null":
@@ -300,41 +278,13 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 					data: false,
 				}, nil
 			}
-			b, ok := s.lookup(env, n.name)
+			b, ok := env.lookup(n.name)
 			if !ok {
 				return value{}, fmt.Errorf("unknown name %q", n.name)
 			}
 			return s.force(ctx, b)
 		case unaryExpr:
-			v, err := s.eval(ctx, env, n.x)
-			if err != nil {
-				return value{}, err
-			}
-
-			switch n.op {
-			case "!":
-				if b, ok := v.data.(bool); ok {
-					return value{
-						data: !b,
-					}, nil
-				}
-			case "+":
-				if _, ok := number(v); ok {
-					return v, nil
-				}
-			case "-":
-				if z, ok := v.data.(*big.Int); ok {
-					return value{
-						data: new(big.Int).Neg(z),
-					}, nil
-				}
-				if f, ok := v.data.(float64); ok {
-					return value{
-						data: -f,
-					}, nil
-				}
-			}
-			return value{}, fmt.Errorf("operator %q does not accept %s", n.op, typeName(v))
+			return s.evalUnary(ctx, env, n)
 		case binaryExpr:
 			a, err := s.eval(ctx, env, n.x)
 			if err != nil {
@@ -355,11 +305,11 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 			}
 
 			if n.op == "&&" || n.op == "||" {
-				b, ok := a.data.(bool)
+				cond, ok := a.data.(bool)
 				if !ok {
 					return value{}, fmt.Errorf("operator %q requires bool", n.op)
 				}
-				if n.op == "&&" && !b || n.op == "||" && b {
+				if n.op == "&&" && !cond || n.op == "||" && cond {
 					return a, nil
 				}
 				// Keep the innermost check; outer operators require the same bool.
@@ -368,11 +318,11 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 				break
 			}
 
-			b, err := s.eval(ctx, env, n.y)
+			right, err := s.eval(ctx, env, n.y)
 			if err != nil {
 				return value{}, err
 			}
-			return binary(n.op, a, b)
+			return binary(n.op, a, right)
 		case selectExpr:
 			v, err := s.eval(ctx, env, n.x)
 			if err != nil {
@@ -385,31 +335,7 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 			}
 			return value{}, fmt.Errorf("%s has no field %q", typeName(v), n.name)
 		case indexExpr:
-			v, err := s.eval(ctx, env, n.x)
-			if err != nil {
-				return value{}, err
-			}
-			i, err := s.eval(ctx, env, n.index)
-			if err != nil {
-				return value{}, err
-			}
-			if r, ok := v.data.(*record); ok {
-				if key, ok := i.data.(string); ok {
-					if v, ok := r.lookup(key); ok {
-						return v, nil
-					}
-					return value{}, fmt.Errorf("no field %q", key)
-				}
-			}
-			xs, ok := v.data.([]value)
-			if !ok {
-				return value{}, fmt.Errorf("cannot index %s", typeName(v))
-			}
-			idx, ok := i.data.(*big.Int)
-			if !ok || !idx.IsInt64() || idx.Sign() < 0 || idx.Int64() >= int64(len(xs)) {
-				return value{}, fmt.Errorf("list index out of range")
-			}
-			return xs[idx.Int64()], nil
+			return s.evalIndex(ctx, env, n)
 		case listExpr:
 			xs := make([]value, 0, len(n.items))
 			for _, item := range n.items {
@@ -423,24 +349,7 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 				data: xs,
 			}, nil
 		case recordExpr:
-			r := &record{}
-			for _, arg := range n.fields {
-				if _, ok := r.lookup(arg.name); ok {
-					return value{}, fmt.Errorf("duplicate field %q", arg.name)
-				}
-
-				v, err := s.eval(ctx, env, arg.x)
-				if err != nil {
-					return value{}, err
-				}
-				r.fields = append(r.fields, field{
-					name:  arg.name,
-					value: v,
-				})
-			}
-			return value{
-				data: r,
-			}, nil
+			return s.evalRecord(ctx, env, n)
 		case lambdaExpr:
 			fn := &function{
 				name:   "lambda",
@@ -477,6 +386,85 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 	}
 }
 
+func (s *session) evalUnary(ctx context.Context, env *scope, n unaryExpr) (value, error) {
+	v, err := s.eval(ctx, env, n.x)
+	if err != nil {
+		return value{}, err
+	}
+	switch n.op {
+	case "!":
+		if b, ok := v.data.(bool); ok {
+			return value{
+				data: !b,
+			}, nil
+		}
+	case "+":
+		if _, ok := number(v); ok {
+			return v, nil
+		}
+	case "-":
+		if z, ok := v.data.(*big.Int); ok {
+			return value{
+				data: new(big.Int).Neg(z),
+			}, nil
+		}
+		if f, ok := v.data.(float64); ok {
+			return value{
+				data: -f,
+			}, nil
+		}
+	}
+	return value{}, fmt.Errorf("operator %q does not accept %s", n.op, typeName(v))
+}
+
+func (s *session) evalIndex(ctx context.Context, env *scope, n indexExpr) (value, error) {
+	v, err := s.eval(ctx, env, n.x)
+	if err != nil {
+		return value{}, err
+	}
+	i, err := s.eval(ctx, env, n.index)
+	if err != nil {
+		return value{}, err
+	}
+	if r, ok := v.data.(*record); ok {
+		if key, ok := i.data.(string); ok {
+			if f, ok := r.lookup(key); ok {
+				return f, nil
+			}
+			return value{}, fmt.Errorf("no field %q", key)
+		}
+	}
+	xs, ok := v.data.([]value)
+	if !ok {
+		return value{}, fmt.Errorf("cannot index %s", typeName(v))
+	}
+	idx, ok := i.data.(*big.Int)
+	if !ok || !idx.IsInt64() || idx.Sign() < 0 || idx.Int64() >= int64(len(xs)) {
+		return value{}, fmt.Errorf("list index out of range")
+	}
+	return xs[idx.Int64()], nil
+}
+
+func (s *session) evalRecord(ctx context.Context, env *scope, n recordExpr) (value, error) {
+	r := &record{}
+	for _, arg := range n.fields {
+		if _, ok := r.lookup(arg.name); ok {
+			return value{}, fmt.Errorf("duplicate field %q", arg.name)
+		}
+		v, err := s.eval(ctx, env, arg.x)
+		if err != nil {
+			return value{}, err
+		}
+		r.fields = append(r.fields, field{
+			name:  arg.name,
+			value: v,
+		})
+	}
+	return value{
+		data: r,
+	}, nil
+}
+
 func (s *session) callArgs(ctx context.Context, env *scope, call callExpr, first *value) (*function, []value, error) {
 	v, err := s.eval(ctx, env, call.fn)
 	if err != nil {
@@ -488,19 +476,10 @@ func (s *session) callArgs(ctx context.Context, env *scope, call callExpr, first
 	}
 
 	var (
-		args  = make([]value, len(fn.params))
-		used  [8]bool
-		slots [8]int
-	)
-	seen := used[:min(len(args), len(used))]
-	if len(args) > len(used) {
+		args = make([]value, len(fn.params))
 		seen = make([]bool, len(args))
-	}
-
-	pos := slots[:min(len(call.args), len(slots))]
-	if len(call.args) > len(slots) {
-		pos = make([]int, len(call.args))
-	}
+		pos  = make([]int, len(call.args))
+	)
 
 	if first != nil {
 		if len(args) == 0 {
@@ -542,7 +521,7 @@ func (s *session) callArgs(ctx context.Context, env *scope, call callExpr, first
 }
 
 func (s *session) method(info plug.Method) *function {
-	var method *plugimpl.RPC[value, value]
+	var rpc *plugimpl.RPC[value, value]
 	fn := &function{
 		name:     info.Name,
 		method:   &info,
@@ -553,7 +532,7 @@ func (s *session) method(info plug.Method) *function {
 		fn.params = append(fn.params, f.Name)
 	}
 	fn.invoke = func(ctx context.Context, args []value) (value, error) {
-		if info.Response.Name == "raw" {
+		if plugimpl.MethodIsRaw(info) {
 			return value{}, fmt.Errorf("%s is a raw method; raw streams are not supported", info.Name)
 		}
 		r, err := s.coerceFields(info.Fields, args)
@@ -567,11 +546,11 @@ func (s *session) method(info plug.Method) *function {
 			}
 		}
 
-		if method == nil {
+		if rpc == nil {
 			m := plugimpl.NewRPC(s.schema, info.ID, s.fieldsCodec(info.Fields), s.codec(info.Response), s.errorCodec(info.Error))
-			method = &m
+			rpc = &m
 		}
-		return s.client.Call(ctx, *method, value{
+		return s.client.Call(ctx, *rpc, value{
 			data: r,
 		})
 	}

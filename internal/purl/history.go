@@ -8,7 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -88,8 +88,12 @@ func (h *history) load(ctx context.Context) (entries []string, err error) {
 	return h.entries()
 }
 
+func saveableHistory(entry string) bool {
+	return strings.TrimSpace(entry) != "" && !strings.HasPrefix(entry, " ") && len(entry) <= 16<<10
+}
+
 func (h *history) save(ctx context.Context, entry string) (err error) {
-	if strings.TrimSpace(entry) == "" || strings.HasPrefix(entry, " ") || len(entry) > 16<<10 {
+	if !saveableHistory(entry) {
 		return nil
 	}
 	lock, err := h.lock(ctx)

@@ -48,7 +48,7 @@ func integer(n int64) value {
 
 func typeName(v value) string {
 	if v.typ != nil {
-		return schemaType(*v.typ)
+		return v.typ.String()
 	}
 	switch v.data.(type) {
 	case nil:
@@ -71,19 +71,6 @@ func typeName(v value) string {
 		return "function"
 	}
 	return "value"
-}
-
-func schemaType(t plug.TypeExpr) string {
-	var name string
-	if t.Kind == plug.TypeExprList {
-		name = "list<" + schemaType(*t.Element) + ">"
-	} else {
-		name = t.Name
-	}
-	if t.Optional {
-		name += "?"
-	}
-	return name
 }
 
 func number(v value) (float64, bool) {

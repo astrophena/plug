@@ -82,10 +82,17 @@ func pagerArgs(getenv func(string) string) []string {
 	return nil
 }
 
+func termWidth(f *os.File) int {
+	if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 {
+		return width
+	}
+	return 80
+}
+
 func (d *display) value(ctx context.Context, v value) error {
 	now := time.Now()
-	width, _, err := term.GetSize(int(d.out.Fd()))
-	if err != nil {
+	width, height, sizeErr := term.GetSize(int(d.out.Fd()))
+	if sizeErr != nil || width <= 0 {
 		width = 80
 	}
 	short, tabular := recordTable(v, width, 16<<10, now)
@@ -104,21 +111,31 @@ func (d *display) value(ctx context.Context, v value) error {
 	if tabular {
 		paint = highlightTable
 	}
-	return d.show(ctx, text, short, paint)
+	if sizeErr != nil {
+		height = 0
+	}
+	return d.showSized(ctx, text, short, width, height, paint)
 }
 
 // show takes plain text so screen sizing does not count color escapes.
 func (d *display) show(ctx context.Context, text, short string, paint func(string) string) error {
+	var width, height int
 	if len(d.pager) != 0 {
-		width, height, err := term.GetSize(int(d.out.Fd()))
-		if err == nil && overflows(text, width, height) {
-			if d.color {
-				text = paint(text)
-			}
-			used, err := d.page(ctx, text)
-			if used || err != nil {
-				return err
-			}
+		if w, h, err := term.GetSize(int(d.out.Fd())); err == nil {
+			width, height = w, h
+		}
+	}
+	return d.showSized(ctx, text, short, width, height, paint)
+}
+
+func (d *display) showSized(ctx context.Context, text, short string, width, height int, paint func(string) string) error {
+	if len(d.pager) != 0 && overflows(text, width, height) {
+		if d.color {
+			text = paint(text)
+		}
+		used, err := d.page(ctx, text)
+		if used || err != nil {
+			return err
 		}
 	}
 	if d.color {

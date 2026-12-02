@@ -13,7 +13,6 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// recordTable displays a list of records without changing its values.
 func recordTable(v value, width, limit int, now time.Time) (string, bool) {
 	xs, ok := v.data.([]value)
 	if !ok || len(xs) == 0 {

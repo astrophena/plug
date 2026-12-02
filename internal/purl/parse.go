@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
-	"sync"
 	"text/scanner"
 )
 
@@ -42,29 +41,32 @@ type nameExpr struct {
 }
 
 type literalExpr struct {
-	text  string
-	kind  rune
-	once  sync.Once
 	value value
-	err   error
 }
 
-func (n *literalExpr) load() (value, error) {
-	n.once.Do(func() {
-		switch n.kind {
-		case scanner.String:
-			n.value.data, n.err = strconv.Unquote(n.text)
-		case scanner.Int:
-			z, ok := new(big.Int).SetString(n.text, 0)
-			if !ok {
-				n.err = fmt.Errorf("invalid integer %q", n.text)
-			}
-			n.value.data = z
-		case scanner.Float:
-			n.value.data, n.err = strconv.ParseFloat(n.text, 64)
+func parseLiteral(kind rune, text string) (value, error) {
+	switch kind {
+	case scanner.String:
+		s, err := strconv.Unquote(text)
+		return value{
+			data: s,
+		}, err
+	case scanner.Int:
+		z, ok := new(big.Int).SetString(text, 0)
+		if !ok {
+			return value{}, fmt.Errorf("invalid integer %q", text)
 		}
-	})
-	return n.value, n.err
+		return value{
+			data: z,
+		}, nil
+	case scanner.Float:
+		f, err := strconv.ParseFloat(text, 64)
+		return value{
+			data: f,
+		}, err
+	default:
+		return value{}, fmt.Errorf("invalid literal %q", text)
+	}
 }
 
 type unaryExpr struct {
@@ -372,9 +374,12 @@ func (p *parser) primary() (expr, error) {
 		}
 		return x, err
 	case t.kind == scanner.Int || t.kind == scanner.Float || t.kind == scanner.String:
-		x.node = &literalExpr{
-			text: t.text,
-			kind: t.kind,
+		v, err := parseLiteral(t.kind, t.text)
+		if err != nil {
+			return expr{}, p.error(t, err.Error())
+		}
+		x.node = literalExpr{
+			value: v,
 		}
 	case t.kind == scanner.Ident:
 		if t.text == "let" {

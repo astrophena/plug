@@ -67,25 +67,28 @@ func (s *session) reconnect(ctx context.Context) error {
 var errOverrideUA = errors.New("overriding User-Agent header is not allowed")
 
 func dialer(endpoint string, headers http.Header) (func(context.Context) (net.Conn, error), error) {
-	// Normalize native addresses before URL parsing treats host:port as a scheme.
+	nativeDialer := func(network, address string) (func(context.Context) (net.Conn, error), error) {
+		if len(headers) != 0 {
+			return nil, fmt.Errorf("HTTP headers require an http, https, ws, or wss endpoint")
+		}
+		return func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, address)
+		}, nil
+	}
+
+	// Handle bare paths and host:port directly so URL parsing does not treat host:port as a scheme.
 	switch {
 	case strings.HasPrefix(endpoint, "/"):
-		endpoint = (&url.URL{
-			Scheme: "unix",
-			Path:   endpoint,
-		}).String()
+		if endpoint == "/" {
+			return nil, fmt.Errorf("unix endpoint must be unix:///absolute/socket/path")
+		}
+		return nativeDialer("unix", endpoint)
 	case !strings.Contains(endpoint, "://"):
-		_, port, err := net.SplitHostPort(endpoint)
-		if err != nil {
-			return nil, fmt.Errorf("TCP endpoint: %w", err)
+		if err := checkTCPAddr(endpoint); err != nil {
+			return nil, err
 		}
-		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
-			return nil, fmt.Errorf("TCP endpoint port: %w", err)
-		}
-		endpoint = (&url.URL{
-			Scheme: "tcp",
-			Host:   endpoint,
-		}).String()
+		return nativeDialer("tcp", endpoint)
 	}
 
 	u, err := url.Parse(endpoint)
@@ -96,13 +99,11 @@ func dialer(endpoint string, headers http.Header) (func(context.Context) (net.Co
 		return nil, fmt.Errorf("endpoint must not contain credentials, a fragment, or an opaque address")
 	}
 
-	var network, address string
 	switch u.Scheme {
 	case "http", "https", "ws", "wss":
 		if u.Host == "" {
 			return nil, fmt.Errorf("HTTP endpoint requires a host")
 		}
-
 		hdrs := headers.Clone()
 		if hdrs == nil {
 			hdrs = make(http.Header)
@@ -120,24 +121,30 @@ func dialer(endpoint string, headers http.Header) (func(context.Context) (net.Co
 		if u.Host != "" || !strings.HasPrefix(u.Path, "/") || u.Path == "/" || u.RawQuery != "" {
 			return nil, fmt.Errorf("unix endpoint must be unix:///absolute/socket/path")
 		}
-		network, address = "unix", u.Path
+		return nativeDialer("unix", u.Path)
 	case "tcp":
 		if u.Host == "" || u.Path != "" || u.RawQuery != "" {
 			return nil, fmt.Errorf("TCP endpoint must be tcp://host:port")
 		}
-		if _, _, err := net.SplitHostPort(u.Host); err != nil {
-			return nil, fmt.Errorf("TCP endpoint: %w", err)
+		if err := checkTCPAddr(u.Host); err != nil {
+			return nil, err
 		}
-		network, address = "tcp", u.Host
+		return nativeDialer("tcp", u.Host)
 	default:
 		return nil, fmt.Errorf("unsupported endpoint scheme %q; use unix, tcp, http, https, ws, or wss", u.Scheme)
 	}
+}
 
-	if len(headers) != 0 {
-		return nil, fmt.Errorf("HTTP headers require an http, https, ws, or wss endpoint")
+func checkTCPAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("TCP endpoint: %w", err)
 	}
-	return func(ctx context.Context) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, network, address)
-	}, nil
+	if host == "" || strings.ContainsAny(host, "/?#@") {
+		return fmt.Errorf("TCP endpoint must be tcp://host:port")
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return fmt.Errorf("TCP endpoint port: %w", err)
+	}
+	return nil
 }

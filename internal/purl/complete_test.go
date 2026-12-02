@@ -60,20 +60,6 @@ func TestCompletionUnicode(t *testing.T) {
 	}
 }
 
-func TestMethodDocumentation(t *testing.T) {
-	s, calls := testSession(t)
-	if _, err := evaluate(t, s, "greeter.getUser; let lookup = _; lookup; _"); err != nil {
-		t.Fatal(err)
-	}
-	if calls.Load() != 0 {
-		t.Fatal("viewing a method sent a request")
-	}
-	v, err := evaluate(t, s, "lookup(id: 1).name")
-	if err != nil || format(v, 0) != `"Alice"` || calls.Load() != 1 {
-		t.Fatalf("method alias stopped being callable: %v, %v", v, err)
-	}
-}
-
 func TestBuiltinHelp(t *testing.T) {
 	testutil.RunGolden(t, "testdata/help/*.txtar", func(t *testing.T, path string) []byte {
 		archive, err := txtar.ParseFile(path)

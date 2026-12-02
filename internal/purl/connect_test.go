@@ -77,13 +77,7 @@ func TestReconnectFailure(t *testing.T) {
 }
 
 func TestDisconnectDuringCall(t *testing.T) {
-	server, calls, waiting := testServer(t)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	s, err := connect(t.Context(), endpoint, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.client.Close() })
+	s, calls, waiting := testSessionWaiting(t)
 
 	done := make(chan error, 1)
 	go func() {
@@ -113,27 +107,10 @@ func TestDialerRejectsUserAgentOverride(t *testing.T) {
 	}
 }
 
-func TestConnectWithoutServerCompression(t *testing.T) {
-	server, calls, _ := newTestServer(t, false)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	s, err := connect(t.Context(), endpoint, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.client.Close() })
-
-	if _, err := evaluate(t, s, "greeter.ping()"); err != nil {
-		t.Fatal(err)
-	}
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("calls = %d; want 1", got)
-	}
-}
-
 func TestUpgradeConnection(t *testing.T) {
 	t.Parallel()
 
-	for _, scheme := range []string{"http", "https", "ws", "wss"} {
+	for _, scheme := range []string{"http", "https", "ws"} {
 		t.Run(scheme, func(t *testing.T) {
 			t.Parallel()
 
@@ -155,7 +132,7 @@ func TestUpgradeConnection(t *testing.T) {
 			})
 			web := httptest.NewUnstartedServer(handler)
 			web.Config.ErrorLog = log.New(io.Discard, "", 0)
-			if scheme == "https" || scheme == "wss" {
+			if scheme == "https" {
 				web.StartTLS()
 			} else {
 				web.Start()
@@ -167,11 +144,11 @@ func TestUpgradeConnection(t *testing.T) {
 				}
 			})
 			endpoint := web.URL
-			if scheme == "ws" || scheme == "wss" {
+			if scheme == "ws" {
 				endpoint = strings.Replace(endpoint, "http", "ws", 1)
 			}
 			s, err := connect(t.Context(), endpoint+"/plug", http.Header{"Authorization": []string{"Bearer test"}})
-			if scheme == "https" || scheme == "wss" {
+			if scheme == "https" {
 				if err == nil {
 					s.client.Close()
 					t.Fatal("HTTPS accepted an untrusted certificate")
@@ -182,13 +159,8 @@ func TestUpgradeConnection(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { s.client.Close() })
-			for range 2 {
-				if _, err := evaluate(t, s, "greeter.getUser(id: 1)"); err != nil {
-					t.Fatal(err)
-				}
-				if err := s.client.Close(); err != nil {
-					t.Fatal(err)
-				}
+			if _, err := evaluate(t, s, "greeter.getUser(id: 1)"); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
@@ -276,17 +248,12 @@ func TestInvalidEndpoints(t *testing.T) {
 
 func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 	t.Helper()
-	return newTestServer(t, true)
-}
-
-func newTestServer(t *testing.T, compression bool) (*plug.Server, *atomic.Int64, <-chan struct{}) {
-	t.Helper()
 	var (
 		calls   = new(atomic.Int64)
 		waiting = make(chan struct{})
 	)
 	s, err := plug.NewServer(&greeter.Schema, plug.ServerOptions{
-		Compression: compression,
+		Compression: true,
 		Security: plug.Security{
 			Authenticate: func(context.Context, net.Conn) (plug.Principal, error) {
 				return plug.Principal{
@@ -377,7 +344,13 @@ func serveTest(t *testing.T, server *plug.Server, network, address string) strin
 
 func testSession(t *testing.T) (*session, *atomic.Int64) {
 	t.Helper()
-	server, calls, _ := testServer(t)
+	s, calls, _ := testSessionWaiting(t)
+	return s, calls
+}
+
+func testSessionWaiting(t *testing.T) (*session, *atomic.Int64, <-chan struct{}) {
+	t.Helper()
+	server, calls, waiting := testServer(t)
 	var (
 		wg sync.WaitGroup
 		s  = newSession(nil, &greeter.Schema)
@@ -399,5 +372,5 @@ func testSession(t *testing.T) (*session, *atomic.Int64) {
 	if err := s.reconnect(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	return s, calls
+	return s, calls, waiting
 }

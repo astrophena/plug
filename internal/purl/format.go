@@ -160,9 +160,9 @@ func methodHelp(method plug.Method) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "    %s\n", method.Name)
 	for _, f := range method.Fields {
-		fmt.Fprintf(&b, "      %s: %s\n", f.Name, schemaType(f.Type))
+		fmt.Fprintf(&b, "      %s: %s\n", f.Name, f.Type)
 	}
-	fmt.Fprintf(&b, "    -> %s\n", schemaType(method.Response))
+	fmt.Fprintf(&b, "    -> %s\n", method.Response)
 	if method.Error != "" {
 		fmt.Fprintf(&b, "      throws %s\n", method.Error)
 	}

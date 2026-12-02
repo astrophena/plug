@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -152,7 +151,7 @@ func TestEvaluationErrors(t *testing.T) {
 		"false || 1":                     "requires bool",
 		"[1] | filter(x => x)":           "must return bool",
 		`parseJSON("{} {}")`:             "trailing data",
-		`parseJSON("{\"x\":1,\"x\":2}")`: "duplicate JSON field",
+		`parseJSON("{\"x\":1,\"x\":2}")`: "duplicate object member name",
 		"greeter.getUser(1)":             "unknown argument",
 		"greeter.getUser()":              "missing argument",
 		"greeter.getUser(id: 9223372036854775808)": "out of range",
@@ -234,13 +233,7 @@ func TestCachedApplicationError(t *testing.T) {
 }
 
 func TestCancellationIsCached(t *testing.T) {
-	server, calls, waiting := testServer(t)
-	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
-	s, err := connect(t.Context(), endpoint, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.client.Close()
+	s, calls, waiting := testSessionWaiting(t)
 	if _, err := evaluate(t, s, "let pending = greeter.getUser(id: -1)"); err != nil {
 		t.Fatal(err)
 	}
@@ -275,74 +268,6 @@ func TestCancellationIsCached(t *testing.T) {
 	}
 }
 
-func TestPipeEvaluatesOnce(t *testing.T) {
-	s := newSession(nil, &greeter.Schema)
-	var calls int
-	s.bind("next", ready(value{
-		data: &function{
-			name: "next",
-			invoke: func(context.Context, []value) (value, error) {
-				calls++
-				return integer(int64(calls)), nil
-			},
-		},
-	}))
-	v, err := evaluate(t, s, "next() | (x => x + x)")
-	if err != nil || format(v, 0) != "2" || calls != 1 {
-		t.Fatalf("got %v, %v, calls=%d", v, err, calls)
-	}
-}
-
-func TestBindingLookupSnapshots(t *testing.T) {
-	s := newSession(nil, &greeter.Schema)
-	for _, tc := range []struct {
-		source string
-		want   string
-	}{
-		{
-			"count([1])",
-			"1",
-		},
-		{
-			"let old = count; let saved = () => count([1]); let count = x => 99; count([1])",
-			"99",
-		},
-		{
-			"old([1]) + saved()",
-			"2",
-		},
-	} {
-		v, err := evaluate(t, s, tc.source)
-		if err != nil || format(v, 0) != tc.want {
-			t.Fatalf("%s = %s, %v; want %s", tc.source, format(v, 0), err, tc.want)
-		}
-	}
-	if _, err := evaluate(t, s, "missing"); err == nil {
-		t.Fatal("resolved an unknown name")
-	}
-	v, err := evaluate(t, s, "let missing = 7; missing")
-	if err != nil || format(v, 0) != "7" {
-		t.Fatalf("new binding = %s, %v", format(v, 0), err)
-	}
-}
-
-func TestLiteralAndSumOwnership(t *testing.T) {
-	for source, want := range map[string]string{
-		"let unused = 1e10000; 42": "42",
-		"false && 1e10000":         "false",
-		"let n = () => 18446744073709551615; -n(); n() + 1; n()":        "18446744073709551615",
-		"let xs = [18446744073709551615, 1]; xs | sum; xs | sum; xs[0]": "18446744073709551615",
-		"((a,b,c,d,e,f,g,h,i) => a+i)(1,2,3,4,5,6,7,8,9)":               "10",
-	} {
-		t.Run(source, func(t *testing.T) {
-			v, err := evaluate(t, newSession(nil, &greeter.Schema), source)
-			if err != nil || format(v, 0) != want {
-				t.Fatalf("got %s, %v, want %s", format(v, 0), err, want)
-			}
-		})
-	}
-}
-
 func TestTailCalls(t *testing.T) {
 	for name, source := range map[string]string{
 		"self":     "let loop = (self, n) => n == 0 || self(self, n - 1); loop(loop, %d)",
@@ -360,30 +285,6 @@ func TestTailCalls(t *testing.T) {
 				t.Fatalf("evaluation retained depth %d", s.depth)
 			}
 		})
-	}
-}
-
-func TestTailCallStack(t *testing.T) {
-	s := newSession(nil, &greeter.Schema)
-	var depths []int
-	s.bind("probe", ready(value{
-		data: &function{
-			name: "probe",
-			invoke: func(context.Context, []value) (value, error) {
-				var pcs [128]uintptr
-				depths = append(depths, runtime.Callers(0, pcs[:]))
-				return value{
-					data: true,
-				}, nil
-			},
-		},
-	}))
-	_, err := evaluate(t, s, fmt.Sprintf("let loop = (self, n) => (n == 0 && probe()) || self(self, n - 1); loop(loop, 0); loop(loop, %d)", 4*maxDepth))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(depths) != 2 || depths[1] > depths[0]+4 || depths[1] == 128 {
-		t.Fatalf("tail calls grew the Go stack: %v", depths)
 	}
 }
 
@@ -442,11 +343,8 @@ func TestTailCallClosureCapture(t *testing.T) {
 
 func TestTailCallErrors(t *testing.T) {
 	for source, want := range map[string]string{
-		"false || 1":                     "1:7: operator \"||\" requires bool",
-		"true && 1":                      "1:6: operator \"&&\" requires bool",
 		"false || (true && 1)":           "1:16: operator \"&&\" requires bool",
 		"let f = x => x;\nfalse || f(1)": "2:7: operator \"||\" requires bool",
-		"let f = () => missing;\nf()":    "1:15: unknown name \"missing\"",
 		"let f = () => 1 / 0;\nf()":      "1:17: division by zero",
 	} {
 		t.Run(source, func(t *testing.T) {

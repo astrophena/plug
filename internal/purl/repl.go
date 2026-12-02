@@ -21,7 +21,6 @@ import (
 	syntax "go.astrophena.name/plug/syntax/chroma"
 
 	"github.com/chzyer/readline"
-	"golang.org/x/term"
 )
 
 // mu separates editor callbacks from evaluation, which runs serially.
@@ -135,13 +134,7 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 		FuncMakeRaw:    func() error { return nil },
 		FuncExitRaw:    func() error { return nil },
 		FuncIsTerminal: func() bool { return true },
-		FuncGetWidth: func() int {
-			width, _, err := term.GetSize(int(out.Fd()))
-			if err != nil {
-				return 80
-			}
-			return width
-		},
+		FuncGetWidth:   func() int { return termWidth(out) },
 	}
 	if color {
 		cfg.Painter = r
@@ -165,20 +158,11 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 
 	var h *history
 	if !c.noHistory {
-		h, err = openHistory(env.Getenv)
-		if err != nil {
-			return fmt.Errorf("open history (use -no-history to disable): %w", err)
-		}
-		defer func() { err = errors.Join(err, h.f.Close()) }()
-		entries, err := h.load(ctx)
+		h, err = loadREPLHistory(ctx, env.Getenv, editor)
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			if err := editor.SaveHistory(entry); err != nil {
-				return err
-			}
-		}
+		defer func() { err = errors.Join(err, h.f.Close()) }()
 	}
 
 	d := &display{
@@ -196,10 +180,10 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 		}
 	}
 
-	evalCtx, stopEval := context.WithCancel(ctx)
+	sessionCtx, stopSession := context.WithCancel(ctx)
 	var pending <-chan replResult
 	defer func() {
-		stopEval()
+		stopSession()
 		if pending != nil {
 			<-pending
 		}
@@ -213,7 +197,7 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 		line, err := editor.Readline()
 		if pending != nil {
 			if err != nil && !errors.Is(err, readline.ErrInterrupt) {
-				stopEval()
+				stopSession()
 			}
 			result := <-pending
 			pending = nil
@@ -238,8 +222,8 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 
 		source += line
 		var stmts []stmt
-		command := strings.HasPrefix(strings.TrimSpace(source), ":")
-		if !command {
+		isCmd := strings.HasPrefix(strings.TrimSpace(source), ":")
+		if !isCmd {
 			stmts, err = parse(source)
 			var syntax *syntaxError
 			if errors.As(err, &syntax) && syntax.incomplete {
@@ -252,7 +236,7 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 			}
 		}
 
-		if !c.noHistory && !strings.HasPrefix(source, " ") && strings.TrimSpace(source) != "" {
+		if !c.noHistory && saveableHistory(source) {
 			if saveErr := editor.SaveHistory(source); saveErr != nil {
 				return saveErr
 			}
@@ -261,9 +245,9 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 			}
 		}
 
-		call, cancel := context.WithCancel(evalCtx)
+		inputCtx, cancelInput := context.WithCancel(sessionCtx)
 		r.mu.Lock()
-		r.cancel = cancel
+		r.cancel = cancelInput
 		r.idle = make(chan struct{})
 		r.prefix = ""
 		r.mu.Unlock()
@@ -272,66 +256,85 @@ func (c *Command) repl(ctx context.Context, s *session, in, out *os.File, env *c
 		// prompt redraw and input restart; queued keys wait in the filter.
 		done := make(chan replResult, 1)
 		pending = done
-		go func(source string, err error) {
-			var result replResult
-			defer func() {
-				if !result.quit && result.err == nil {
-					editor.SetPrompt("purl> ")
-					editor.Operation.SetBuffer("")
-				}
-				r.finish()
-				done <- result
-				if result.quit || result.err != nil {
-					stdin.Close()
-				}
-			}()
-
-			if err == nil && command {
-				var text string
-				text, result.quit, err = s.command(source)
-				if err == nil {
-					err = d.show(evalCtx, text, text, func(text string) string {
-						return highlightCommand(source, text)
-					})
-				}
+		go func(source string, parseErr error) {
+			result := c.runREPLInput(sessionCtx, inputCtx, s, d, out, env.Stderr, source, isCmd, stmts, parseErr)
+			cancelInput()
+			if !result.quit && result.err == nil {
+				editor.SetPrompt("purl> ")
+				editor.Operation.SetBuffer("")
 			}
-			if err == nil && !command {
-				for _, st := range stmts {
-					var (
-						v       value
-						display bool
-					)
-					eval, stop := c.context(call)
-					v, display, err = s.execute(eval, st)
-					stop()
-					if err != nil {
-						break
-					}
-
-					if display {
-						if c.json {
-							err = c.print(out, v)
-						} else {
-							err = d.value(evalCtx, v)
-						}
-					} else if !c.json {
-						_, err = fmt.Fprintf(out, "%s (deferred)\n", st.name)
-					}
-					if err != nil {
-						break
-					}
-				}
-			}
-			cancel()
-			if err != nil {
-				if _, writeErr := fmt.Fprintln(env.Stderr, clean(err.Error())); writeErr != nil {
-					result.err = writeErr
-					return
-				}
+			r.finish()
+			done <- result
+			if result.quit || result.err != nil {
+				stdin.Close()
 			}
 		}(source, err)
 		source = ""
 	}
+}
+
+func loadREPLHistory(ctx context.Context, getenv func(string) string, editor *readline.Instance) (*history, error) {
+	h, err := openHistory(getenv)
+	if err != nil {
+		return nil, fmt.Errorf("open history (use -no-history to disable): %w", err)
+	}
+	entries, err := h.load(ctx)
+	if err != nil {
+		h.f.Close()
+		return nil, err
+	}
+	for _, entry := range entries {
+		if err := editor.SaveHistory(entry); err != nil {
+			h.f.Close()
+			return nil, err
+		}
+	}
+	return h, nil
+}
+
+func (c *Command) runREPLInput(sessionCtx, inputCtx context.Context, s *session, d *display, out, stderr io.Writer, source string, isCmd bool, stmts []stmt, err error) (result replResult) {
+	if err == nil && isCmd {
+		var text string
+		text, result.quit, err = s.command(source)
+		if err == nil {
+			err = d.show(sessionCtx, text, text, func(text string) string {
+				return highlightCommand(source, text)
+			})
+		}
+	}
+	if err == nil && !isCmd {
+		for _, st := range stmts {
+			var (
+				v    value
+				show bool
+			)
+			stmtCtx, stopStmt := c.context(inputCtx)
+			v, show, err = s.execute(stmtCtx, st)
+			stopStmt()
+			if err != nil {
+				break
+			}
+
+			if show {
+				if c.json {
+					err = c.print(out, v)
+				} else {
+					err = d.value(sessionCtx, v)
+				}
+			} else if !c.json {
+				_, err = fmt.Fprintf(out, "%s (deferred)\n", st.name)
+			}
+			if err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		if _, writeErr := fmt.Fprintln(stderr, clean(err.Error())); writeErr != nil {
+			result.err = writeErr
+		}
+	}
+	return result
 }
 
 const intro = `Connected to %s (schema v%d).
@@ -459,7 +462,7 @@ func (s *session) help(name string) (string, error) {
 		for _, ctor := range typ.Constructors {
 			fmt.Fprintf(&b, "\n    %s\n", ctor.Name)
 			for _, f := range ctor.Fields {
-				fmt.Fprintf(&b, "      %s: %s\n", f.Name, schemaType(f.Type))
+				fmt.Fprintf(&b, "      %s: %s\n", f.Name, f.Type)
 			}
 			fmt.Fprintf(&b, "    = %s\n\n%s\n", typ.Name, ctor.Documentation)
 		}
