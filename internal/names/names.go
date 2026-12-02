@@ -38,19 +38,23 @@ func Go(name string) string {
 	return strings.Join(parts, "")
 }
 
-func goPart(part string) string {
-	if replacement, ok := initialisms[strings.ToLower(part)]; ok {
-		return replacement
+func leadingInitialism(s string) (lower, upper, rest string, ok bool) {
+	if upper, ok := initialisms[strings.ToLower(s)]; ok {
+		return strings.ToLower(s), upper, "", true
 	}
-	for initialism, replacement := range initialisms {
-		if len(part) > len(initialism) &&
-			strings.EqualFold(part[:len(initialism)], initialism) &&
-			part[len(initialism)] >= 'A' && part[len(initialism)] <= 'Z' {
-			return replacement + part[len(initialism):]
+	for lower, upper := range initialisms {
+		if len(s) > len(lower) &&
+			strings.EqualFold(s[:len(lower)], lower) &&
+			s[len(lower)] >= 'A' && s[len(lower)] <= 'Z' {
+			return lower, upper, s[len(lower):], true
 		}
 	}
-	if part == "" {
-		return ""
+	return "", "", "", false
+}
+
+func goPart(part string) string {
+	if _, upper, rest, ok := leadingInitialism(part); ok {
+		return upper + rest
 	}
 	return strings.ToUpper(part[:1]) + part[1:]
 }
@@ -70,16 +74,8 @@ func TypeScriptMethod(name string) string {
 	if goName == "" {
 		return ""
 	}
-
-	for init, repl := range initialisms {
-		if len(goName) == len(init) && strings.EqualFold(goName, init) {
-			return strings.ToLower(goName)
-		}
-		if len(goName) > len(init) && strings.EqualFold(goName[:len(init)], init) &&
-			goName[len(init)] >= 'A' && goName[len(init)] <= 'Z' {
-			return strings.ToLower(repl) + goName[len(init):]
-		}
+	if lower, _, rest, ok := leadingInitialism(goName); ok {
+		return lower + rest
 	}
-
 	return strings.ToLower(goName[:1]) + goName[1:]
 }

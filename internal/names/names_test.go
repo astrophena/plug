@@ -10,35 +10,33 @@ import (
 	"go.astrophena.name/base/testutil"
 )
 
+func TestGo(t *testing.T) {
+	cases := map[string]struct {
+		in   string
+		want string
+	}{
+		"camel":      {in: "getUser", want: "GetUser"},
+		"snake":      {in: "sql_error", want: "SQLError"},
+		"prefix":     {in: "httpPath", want: "HTTPPath"},
+		"initialism": {in: "id", want: "ID"},
+		"qualified":  {in: "user.read", want: "UserRead"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			testutil.AssertEqual(t, Go(tc.in), tc.want)
+		})
+	}
+}
+
 func TestTypeScriptMethod(t *testing.T) {
 	cases := map[string]struct {
 		in   string
 		want string
 	}{
-		"simple": {
-			in:   "greeter.getUser",
-			want: "getUser",
-		},
-		"ping": {
-			in:   "greeter.ping",
-			want: "ping",
-		},
-		"initialism": {
-			in:   "service.id",
-			want: "id",
-		},
-		"qr": {
-			in:   "service.qrCode",
-			want: "qrCode",
-		},
-		"sql": {
-			in:   "service.sqlExec",
-			want: "sqlExec",
-		},
-		"trailing init": {
-			in:   "service.getUserID",
-			want: "getUserID",
-		},
+		"simple":        {in: "greeter.getUser", want: "getUser"},
+		"initialism":    {in: "service.id", want: "id"},
+		"leading init":  {in: "service.qrCode", want: "qrCode"},
+		"trailing init": {in: "service.getUserID", want: "getUserID"},
 	}
 
 	for name, tc := range cases {
