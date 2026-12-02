@@ -68,7 +68,7 @@ func (e *Encoder) Unsupported(typeName string, value any) {
 	e.Fail(fmt.Errorf("plug: unsupported %s variant %T", typeName, value))
 }
 
-// Bool encodes a canonical boolean.
+// Bool encodes a boolean.
 func (e *Encoder) Bool(value bool) {
 	if value {
 		e.data = append(e.data, 1)
@@ -144,7 +144,7 @@ func (e *Encoder) BeginSum(constructorID uint32) int {
 	return e.BeginRecord()
 }
 
-// EndValue finishes a body started by BeginRecord or BeginSum.
+// EndValue finishes a body started by [Encoder.BeginRecord] or [Encoder.BeginSum].
 func (e *Encoder) EndValue(bodyStart int) {
 	if e.err != nil {
 		return
@@ -162,7 +162,7 @@ func (e *Encoder) EndValue(bodyStart int) {
 	prefixSize := binary.PutUvarint(prefix[:], uint64(size))
 	if prefixSize > 1 {
 		oldSize := len(e.data)
-		e.data = append(e.data, make([]byte, prefixSize-1)...)
+		e.data = append(e.data, prefix[:prefixSize-1]...)
 		copy(e.data[bodyStart+prefixSize-1:], e.data[bodyStart:oldSize])
 	}
 	copy(e.data[bodyStart-1:bodyStart-1+prefixSize], prefix[:prefixSize])
@@ -223,7 +223,7 @@ func (d *Decoder) UnknownConstructor(typeName string, id uint32) {
 	d.fail(fmt.Errorf("plug: unknown %s constructor 0x%08x", typeName, id))
 }
 
-// Bool decodes a canonical boolean.
+// Bool decodes a boolean.
 func (d *Decoder) Bool() bool {
 	value := d.take(1)
 	if value == nil {
@@ -350,61 +350,40 @@ func (d *Decoder) Remaining() int {
 	return d.limit - d.offset
 }
 
-// RemainingBytes consumes and returns unread bytes, aliasing the payload.
-func (d *Decoder) RemainingBytes() []byte {
+// CopyRemaining consumes unread bytes and returns an owned copy.
+func (d *Decoder) CopyRemaining() []byte {
 	if d.err != nil {
 		return nil
 	}
 	value := d.data[d.offset:d.limit]
 	d.offset = d.limit
-	return value
-}
-
-// CopyRemaining consumes unread bytes and returns an owned copy.
-func (d *Decoder) CopyRemaining() []byte {
-	value := d.RemainingBytes()
 	if !d.Reserve(uint64(len(value))) {
 		return nil
 	}
 	return bytes.Clone(value)
 }
 
-// IgnoreRemaining consumes extension bytes without interpreting them.
+// IgnoreRemaining consumes unread trailing bytes.
 func (d *Decoder) IgnoreRemaining() {
 	if d.err == nil {
 		d.offset = d.limit
 	}
 }
 
-func (d *Decoder) varint() int64 {
-	if d.err != nil {
-		return 0
-	}
-	value, size := binary.Varint(d.data[d.offset:d.limit])
-	switch {
-	case size == 0:
-		d.fail(io.ErrUnexpectedEOF)
-		return 0
-	case size < 0:
-		d.fail(fmt.Errorf("plug: signed varint overflows 64 bits"))
-		return 0
-	default:
-		d.offset += size
-		return value
-	}
-}
+func (d *Decoder) varint() int64   { return decodeVarint(d, binary.Varint, "signed") }
+func (d *Decoder) uvarint() uint64 { return decodeVarint(d, binary.Uvarint, "unsigned") }
 
-func (d *Decoder) uvarint() uint64 {
+func decodeVarint[T int64 | uint64](d *Decoder, fn func([]byte) (T, int), kind string) T {
 	if d.err != nil {
 		return 0
 	}
-	value, size := binary.Uvarint(d.data[d.offset:d.limit])
+	value, size := fn(d.data[d.offset:d.limit])
 	switch {
 	case size == 0:
 		d.fail(io.ErrUnexpectedEOF)
 		return 0
 	case size < 0:
-		d.fail(fmt.Errorf("plug: unsigned varint overflows 64 bits"))
+		d.fail(fmt.Errorf("plug: %s varint overflows 64 bits", kind))
 		return 0
 	default:
 		d.offset += size
@@ -514,57 +493,17 @@ func ListCodec[T any](codec Codec[T]) Codec[[]T] {
 	}
 }
 
+// Primitive codecs encode and decode built-in schema types.
 var (
-	// BoolCodec encodes schema bool values.
-	BoolCodec = Codec[bool]{
-		Encode: (*Encoder).Bool,
-		Decode: (*Decoder).Bool,
-	}
-
-	// BytesCodec encodes schema bytes values.
-	BytesCodec = Codec[[]byte]{
-		Encode: (*Encoder).Bytes,
-		Decode: (*Decoder).Bytes,
-	}
-
-	// F64Codec encodes schema f64 values.
-	F64Codec = Codec[float64]{
-		Encode: (*Encoder).F64,
-		Decode: (*Decoder).F64,
-	}
-
-	// I32Codec encodes schema i32 values.
-	I32Codec = Codec[int32]{
-		Encode: (*Encoder).I32,
-		Decode: (*Decoder).I32,
-	}
-
-	// I64Codec encodes schema i64 values.
-	I64Codec = Codec[int64]{
-		Encode: (*Encoder).I64,
-		Decode: (*Decoder).I64,
-	}
-
-	// StringCodec encodes schema string values.
-	StringCodec = Codec[string]{
-		Encode: (*Encoder).String,
-		Decode: (*Decoder).String,
-	}
-
-	// U32Codec encodes schema u32 values.
-	U32Codec = Codec[uint32]{
-		Encode: (*Encoder).U32,
-		Decode: (*Decoder).U32,
-	}
-
-	// U64Codec encodes schema u64 values.
-	U64Codec = Codec[uint64]{
-		Encode: (*Encoder).U64,
-		Decode: (*Decoder).U64,
-	}
-
-	// VoidCodec encodes the zero-byte schema void value.
-	VoidCodec = Codec[Void]{
+	BoolCodec   = Codec[bool]{Encode: (*Encoder).Bool, Decode: (*Decoder).Bool}
+	BytesCodec  = Codec[[]byte]{Encode: (*Encoder).Bytes, Decode: (*Decoder).Bytes}
+	F64Codec    = Codec[float64]{Encode: (*Encoder).F64, Decode: (*Decoder).F64}
+	I32Codec    = Codec[int32]{Encode: (*Encoder).I32, Decode: (*Decoder).I32}
+	I64Codec    = Codec[int64]{Encode: (*Encoder).I64, Decode: (*Decoder).I64}
+	StringCodec = Codec[string]{Encode: (*Encoder).String, Decode: (*Decoder).String}
+	U32Codec    = Codec[uint32]{Encode: (*Encoder).U32, Decode: (*Decoder).U32}
+	U64Codec    = Codec[uint64]{Encode: (*Encoder).U64, Decode: (*Decoder).U64}
+	VoidCodec   = Codec[Void]{
 		Encode: func(*Encoder, Void) {},
 		Decode: func(*Decoder) Void { return Void{} },
 	}
@@ -583,9 +522,7 @@ var (
 	}
 )
 
-// PooledEncoder returns a reset encoder from the shared pool.
-// The caller must return it with [ReleaseEncoder].
-func PooledEncoder(maxListElements uint32) *Encoder {
+func pooledEncoder(maxListElements uint32) *Encoder {
 	e := encoderPool.Get().(*Encoder)
 	e.data = e.data[:0]
 	e.err = nil
@@ -618,7 +555,7 @@ func EncodePooled[T any](codec Codec[T], value T, maxListElements uint32) (*Enco
 	if codec.Encode == nil {
 		return nil, errors.New("plug: codec has no encoder")
 	}
-	e := PooledEncoder(maxListElements)
+	e := pooledEncoder(maxListElements)
 	codec.Encode(e, value)
 	if err := e.Err(); err != nil {
 		ReleaseEncoder(e)
@@ -630,7 +567,7 @@ func EncodePooled[T any](codec Codec[T], value T, maxListElements uint32) (*Enco
 // EncodeError encodes value when it is declared by codec.
 // On a match, release the returned encoder with [ReleaseEncoder].
 func EncodeError(codec ErrorCodec, value error, maxListElements uint32) (uint32, *Encoder, bool) {
-	e := PooledEncoder(maxListElements)
+	e := pooledEncoder(maxListElements)
 	id, ok := codec.Encode(e, value)
 	if !ok {
 		ReleaseEncoder(e)
