@@ -6,9 +6,7 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
-	"io"
 	"net/http"
 
 	"go.astrophena.name/base/cli"
@@ -18,8 +16,7 @@ import (
 )
 
 func runDoc(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("plug doc", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlagSet("plug doc")
 	addr := fs.String("addr", "localhost:8080", "listen on host:port or Unix socket")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -41,8 +38,8 @@ func docServer(path, addr string) (*web.Server, error) {
 		return nil, err
 	}
 
-	meta := schema.RuntimeSchema(s)
-	h, err := plughttp.NewBrowser(&meta)
+	sch := schema.RuntimeSchema(s)
+	h, err := plughttp.NewBrowser(&sch)
 	if err != nil {
 		return nil, err
 	}

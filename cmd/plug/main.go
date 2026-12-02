@@ -35,7 +35,7 @@ func run(ctx context.Context) error {
 	case "doc":
 		return runDoc(ctx, args[1:])
 	case "generate":
-		return runGenerate(args[1:])
+		return runGenerate(args[1:], env.Stdout)
 	case "inspect":
 		return runInspect(ctx, args[1:], env.Stdout)
 	case "pre-commit":
@@ -43,6 +43,12 @@ func run(ctx context.Context) error {
 	default:
 		return fmt.Errorf("%w: unknown command %q; use -help for usage", cli.ErrInvalidArgs, args[0])
 	}
+}
+
+func newFlagSet(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
 }
 
 func runCheck(args []string) error {
@@ -91,8 +97,7 @@ func readSchema(path string) (*schema.Schema, error) {
 }
 
 func runInspect(ctx context.Context, args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("plug inspect", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlagSet("plug inspect")
 	network := fs.String("network", "unix", "network accepted by net.Dial")
 	if err := fs.Parse(args); err != nil {
 		return err

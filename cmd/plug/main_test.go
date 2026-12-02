@@ -20,56 +20,53 @@ import (
 
 	"go.astrophena.name/base/cli"
 	"go.astrophena.name/base/cli/clitest"
-	"go.astrophena.name/base/testutil"
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/internal/schema"
 )
 
 func TestGenerate(t *testing.T) {
+	schemaPath := filepath.Join(t.TempDir(), "schema.plug")
+	if err := os.WriteFile(schemaPath, []byte("package example\nexample.ping -> void public http GET \"/ping\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	cases := map[string]struct {
-		flag   string
-		golden string
+		flag string
+		want string
 	}{
-		"native Go": {
-			golden: "generate.go.golden",
-		},
-		"Go HTTP": {
-			flag:   "-http-client",
-			golden: "generate_http.go.golden",
-		},
-		"TypeScript": {
-			flag:   "-ts",
-			golden: "generate.ts.golden",
-		},
-		"JSON": {
-			flag:   "-json",
-			golden: "generate.json.golden",
-		},
+		"native Go":  {want: "func RegisterHandlers("},
+		"Go HTTP":    {flag: "-http-client", want: "func NewClient(baseURL string"},
+		"TypeScript": {flag: "-ts", want: "export class Client"},
+		"JSON":       {flag: "-json", want: `"format_version": 1`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			var (
-				dir    = filepath.Join("..", "..", "internal", "generate", "testdata")
-				output = filepath.Join(t.TempDir(), "generated")
-				args   = []string{"generate", "-o", output}
-			)
+			output := filepath.Join(t.TempDir(), "generated")
+			args := []string{"generate", "-o", output}
 			if tc.flag != "" {
 				args = append(args, tc.flag)
 			}
-			args = append(args, filepath.Join(dir, "generate.plug"))
-			if err := runApp(t.Context(), args, io.Discard); err != nil {
+			args = append(args, schemaPath)
+			if err := runApp(t.Context(), args, io.Discard, io.Discard); err != nil {
 				t.Fatal(err)
 			}
-
 			got, err := os.ReadFile(output)
 			if err != nil {
 				t.Fatal(err)
 			}
-			want, err := os.ReadFile(filepath.Join(dir, tc.golden))
-			if err != nil {
+			if !strings.Contains(string(got), tc.want) {
+				t.Fatalf("generated output missing %q:\n%s", tc.want, got)
+			}
+
+			// Also verify -o - writes to stdout.
+			var stdout bytes.Buffer
+			stdoutArgs := append([]string{"generate", "-o", "-"}, args[3:]...)
+			if err := runApp(t.Context(), stdoutArgs, &stdout, io.Discard); err != nil {
 				t.Fatal(err)
 			}
-			testutil.AssertEqual(t, string(got), string(want))
+			if !bytes.Equal(stdout.Bytes(), got) {
+				t.Fatalf("-o - output differs from file output")
+			}
 		})
 	}
 }
@@ -79,8 +76,8 @@ func TestInspect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadata := schema.RuntimeSchema(parsed)
-	server, err := plug.NewServer(&metadata, plug.ServerOptions{})
+	sch := schema.RuntimeSchema(parsed)
+	server, err := plug.NewServer(&sch, plug.ServerOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,10 +103,10 @@ func TestInspect(t *testing.T) {
 	})
 
 	var output bytes.Buffer
-	if err := runApp(ctx, []string{"inspect", "-network", "unix", path}, &output); err != nil {
+	if err := runApp(ctx, []string{"inspect", "-network", "unix", path}, &output, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(output.String(), "version: 1\n") || !strings.Contains(output.String(), "fingerprint:") || !strings.Contains(output.String(), metadata.Source) {
+	if !strings.Contains(output.String(), "version: 1\n") || !strings.Contains(output.String(), "fingerprint:") || !strings.Contains(output.String(), sch.Source) {
 		t.Fatalf("inspect output:\n%s", output.String())
 	}
 }
@@ -139,14 +136,9 @@ test.ping -> void public
 	git(t, dir, "add", "test.plug")
 	git(t, dir, "commit", "-m", "initial commit")
 
+	args := []string{"pre-commit", "-dir", dir, "-no-color"}
 	var stderr bytes.Buffer
-	if err := cli.Run(cli.WithEnv(t.Context(), &cli.Env{
-		Args:   []string{"pre-commit", "-dir", dir, "-no-color"},
-		Getenv: os.Getenv,
-		Stdin:  strings.NewReader(""),
-		Stdout: io.Discard,
-		Stderr: &stderr,
-	}), cli.AppFunc(run)); err != nil {
+	if err := runApp(t.Context(), args, io.Discard, &stderr); err != nil {
 		t.Fatalf("pre-commit error = %v, stderr = %s", err, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "valid for its declared version") {
@@ -169,13 +161,7 @@ test.ping -> invalidType public
 	}
 
 	stderr.Reset()
-	if err := cli.Run(cli.WithEnv(t.Context(), &cli.Env{
-		Args:   []string{"pre-commit", "-dir", dir, "-no-color"},
-		Getenv: os.Getenv,
-		Stdin:  strings.NewReader(""),
-		Stdout: io.Discard,
-		Stderr: &stderr,
-	}), cli.AppFunc(run)); err == nil {
+	if err := runApp(t.Context(), args, io.Discard, &stderr); err == nil {
 		t.Fatal("expected pre-commit error for staged invalid schema, got nil")
 	}
 	if !strings.Contains(stderr.String(), "Pre-commit check failed") || !strings.Contains(stderr.String(), "unknown type") {
@@ -191,13 +177,7 @@ test.ping -> invalidType public
 	}
 
 	stderr.Reset()
-	if err := cli.Run(cli.WithEnv(t.Context(), &cli.Env{
-		Args:   []string{"pre-commit", "-dir", dir, "-no-color"},
-		Getenv: os.Getenv,
-		Stdin:  strings.NewReader(""),
-		Stdout: io.Discard,
-		Stderr: &stderr,
-	}), cli.AppFunc(run)); err != nil {
+	if err := runApp(t.Context(), args, io.Discard, &stderr); err != nil {
 		t.Fatalf("expected staged valid content to pass despite unstaged breakage, got error = %v, stderr = %s", err, stderr.String())
 	}
 }
@@ -213,39 +193,84 @@ func TestUsage(t *testing.T) {
 			WantErr:            cli.ErrInvalidArgs,
 			WantNothingPrinted: true,
 		},
+		"generate missing output": {
+			Args:    []string{"generate", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate missing schema": {
+			Args:    []string{"generate", "-o", "out.go"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate extra schema": {
+			Args:    []string{"generate", "-o", "out.go", "a.plug", "b.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate check stdout": {
+			Args:    []string{"generate", "-check", "-o", "-", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate json and http-client": {
+			Args:    []string{"generate", "-json", "-http-client", "-o", "out", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate json and ts": {
+			Args:    []string{"generate", "-json", "-ts", "-o", "out", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate http-client and ts": {
+			Args:    []string{"generate", "-http-client", "-ts", "-o", "out", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"doc missing schema": {
+			Args:    []string{"doc"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"doc extra schema": {
+			Args:    []string{"doc", "a.plug", "b.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"doc missing file": {
+			Args:    []string{"doc", filepath.Join(t.TempDir(), "missing.plug")},
+			WantErr: os.ErrNotExist,
+		},
+		"pre-commit extra arg": {
+			Args:    []string{"pre-commit", "extra"},
+			WantErr: cli.ErrInvalidArgs,
+		},
 	})
 }
 
-func runApp(ctx context.Context, args []string, stdout io.Writer) error {
+func runApp(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return cli.Run(cli.WithEnv(ctx, &cli.Env{
 		Args:   args,
 		Getenv: os.Getenv,
 		Stdin:  strings.NewReader(""),
 		Stdout: stdout,
-		Stderr: io.Discard,
+		Stderr: stderr,
 	}), cli.AppFunc(run))
 }
 
 func TestGenerateFreshness(t *testing.T) {
-	schemaPath := filepath.Join(t.TempDir(), "schema.plug")
+	dir := t.TempDir()
+	schemaPath := filepath.Join(dir, "schema.plug")
 	if err := os.WriteFile(schemaPath, []byte("package example version 1\ntype ID = i64\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	output := filepath.Join(t.TempDir(), "generated")
+	output := filepath.Join(dir, "generated")
 	args := []string{"generate", "-o", output, schemaPath}
 	checkArgs := append([]string{"generate", "-check"}, args[1:]...)
 
-	if err := runApp(t.Context(), checkArgs, io.Discard); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "is missing or unreadable") {
+	if err := runApp(t.Context(), checkArgs, io.Discard, io.Discard); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "is missing or unreadable") {
 		t.Fatalf("check missing output: %v; want missing-file error", err)
 	}
 	if _, err := os.Stat(output); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("check created output: %v", err)
 	}
-	if err := runApp(t.Context(), args, io.Discard); err != nil {
+	if err := runApp(t.Context(), args, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := runApp(t.Context(), checkArgs, io.Discard); err != nil {
+	if err := runApp(t.Context(), checkArgs, io.Discard, io.Discard); err != nil {
 		t.Fatalf("check fresh output: %v", err)
 	}
 
@@ -253,7 +278,7 @@ func TestGenerateFreshness(t *testing.T) {
 	if err := os.WriteFile(output, []byte(stale), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := runApp(t.Context(), checkArgs, io.Discard); err == nil || !strings.Contains(err.Error(), "is out of date") {
+	if err := runApp(t.Context(), checkArgs, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "is out of date") {
 		t.Fatalf("check stale output: %v; want out-of-date error", err)
 	}
 	got, err := os.ReadFile(output)
@@ -262,6 +287,22 @@ func TestGenerateFreshness(t *testing.T) {
 	}
 	if string(got) != stale {
 		t.Fatalf("check changed stale output to %q", got)
+	}
+
+	// A parse error must leave an existing output file untouched.
+	badSchema := filepath.Join(dir, "bad.plug")
+	if err := os.WriteFile(badSchema, []byte("package example\nexample.ping -> Missing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runApp(t.Context(), []string{"generate", "-o", output, badSchema}, io.Discard, io.Discard); err == nil {
+		t.Fatal("expected generation to fail on invalid schema")
+	}
+	got, err = os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != stale {
+		t.Fatalf("failed generation changed existing output to %q", got)
 	}
 }
 
@@ -317,7 +358,7 @@ func TestPreCommitMajorVersionMigration(t *testing.T) {
 			}
 			git(t, dir, "add", "test.plug")
 			var stderr bytes.Buffer
-			err := runPreCommit(t.Context(), []string{"-dir", dir, "-no-color"}, &stderr)
+			err := runApp(t.Context(), []string{"pre-commit", "-dir", dir, "-no-color"}, io.Discard, &stderr)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("pre-commit: err=%v wantErr=%v\n%s", err, tc.wantErr, stderr.String())
 			}

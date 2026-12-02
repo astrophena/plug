@@ -6,7 +6,7 @@ package main
 
 import (
 	"context"
-	"flag"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,23 +14,24 @@ import (
 	"slices"
 	"strings"
 
+	"go.astrophena.name/base/cli"
 	"go.astrophena.name/plug/internal/schema"
 )
 
-type indexSchema struct {
+type stagedSchema struct {
 	path    string
 	oldPath string
 	deleted bool
 }
 
-func indexSchemas(ctx context.Context, dir string) ([]indexSchema, error) {
+func stagedSchemas(ctx context.Context, dir string) ([]stagedSchema, error) {
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--is-inside-work-tree")
 	cmd.Dir = dir
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("not inside a git repository: %w", err)
 	}
 
-	items := make(map[string]indexSchema)
+	items := make(map[string]stagedSchema)
 	cmd = exec.CommandContext(ctx, "git", "diff-index", "--cached", "-z", "-M", "HEAD")
 	cmd.Dir = dir
 	data, err := cmd.Output()
@@ -56,13 +57,13 @@ func indexSchemas(ctx context.Context, dir string) ([]indexSchema, error) {
 				newPath := parts[i+1]
 				i++
 				if strings.HasSuffix(path, ".plug") || strings.HasSuffix(newPath, ".plug") {
-					items[newPath] = indexSchema{
+					items[newPath] = stagedSchema{
 						path:    newPath,
 						oldPath: path,
 					}
 				}
 			} else if strings.HasSuffix(path, ".plug") {
-				items[path] = indexSchema{
+				items[path] = stagedSchema{
 					path:    path,
 					deleted: status == "D",
 				}
@@ -77,39 +78,44 @@ func indexSchemas(ctx context.Context, dir string) ([]indexSchema, error) {
 		return nil, fmt.Errorf("git ls-files failed: %w", err)
 	}
 	for path := range strings.SplitSeq(string(data), "\x00") {
-		path = strings.TrimSpace(path)
 		if strings.HasSuffix(path, ".plug") {
 			if _, exists := items[path]; !exists {
-				items[path] = indexSchema{
+				items[path] = stagedSchema{
 					path: path,
 				}
 			}
 		}
 	}
 
-	var result []indexSchema
+	var result []stagedSchema
 	for _, item := range items {
 		result = append(result, item)
 	}
-	slices.SortFunc(result, func(a, b indexSchema) int {
+	slices.SortFunc(result, func(a, b stagedSchema) int {
 		return strings.Compare(a.path, b.path)
 	})
 	return result, nil
 }
 
 func runPreCommit(ctx context.Context, args []string, stderr io.Writer) error {
-	fs := flag.NewFlagSet("plug pre-commit", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	fs := newFlagSet("plug pre-commit")
 	dir := fs.String("dir", ".", "directory or repository root to check")
-	noColor := fs.Bool("no-color", false, "disable ASCII color formatting")
+	noColor := fs.Bool("no-color", false, "disable ANSI color formatting")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%w: usage: plug pre-commit [-dir DIR] [-no-color]", cli.ErrInvalidArgs)
+	}
 
-	useColor := !*noColor && os.Getenv("NO_COLOR") == ""
-	if file, ok := stderr.(*os.File); ok {
-		if stat, err := file.Stat(); err == nil && (stat.Mode()&os.ModeCharDevice) == 0 {
-			useColor = !*noColor && os.Getenv("FORCE_COLOR") != ""
+	var useColor bool
+	if !*noColor && os.Getenv("NO_COLOR") == "" {
+		if os.Getenv("FORCE_COLOR") != "" {
+			useColor = true
+		} else if file, ok := stderr.(*os.File); ok {
+			if stat, err := file.Stat(); err == nil && (stat.Mode()&os.ModeCharDevice) != 0 {
+				useColor = true
+			}
 		}
 	}
 
@@ -118,7 +124,7 @@ func runPreCommit(ctx context.Context, args []string, stderr io.Writer) error {
 		green, red, cyan, yellow, reset = "\033[1;32m", "\033[1;31m", "\033[1;36m", "\033[33m", "\033[0m"
 	}
 
-	files, err := indexSchemas(ctx, *dir)
+	files, err := stagedSchemas(ctx, *dir)
 	if err != nil {
 		return fmt.Errorf("git index inspection failed: %w", err)
 	}
@@ -135,7 +141,7 @@ func runPreCommit(ctx context.Context, args []string, stderr io.Writer) error {
 	var issues []issue
 
 	for _, item := range files {
-		problems := checkIndexSchema(ctx, *dir, item)
+		problems := checkStaged(ctx, *dir, item)
 		if len(problems) > 0 {
 			issues = append(issues, issue{
 				path:     item.path,
@@ -174,7 +180,7 @@ func runPreCommit(ctx context.Context, args []string, stderr io.Writer) error {
 	return fmt.Errorf("pre-commit check failed for %d %s", len(issues), schemaWord)
 }
 
-func checkIndexSchema(ctx context.Context, dir string, item indexSchema) []string {
+func checkStaged(ctx context.Context, dir string, item stagedSchema) []string {
 	if item.deleted {
 		return []string{"schema file was deleted"}
 	}
@@ -191,7 +197,7 @@ func checkIndexSchema(ctx context.Context, dir string, item indexSchema) []strin
 
 	var issues []string
 	for _, err := range schema.Lint(newer) {
-		if e, ok := err.(*schema.Error); ok {
+		if e, ok := errors.AsType[*schema.Error](err); ok {
 			issues = append(issues, e.Message)
 		} else {
 			issues = append(issues, err.Error())
@@ -222,11 +228,10 @@ func checkIndexSchema(ctx context.Context, dir string, item indexSchema) []strin
 		return issues
 	}
 	if err := schema.CheckCompatibility(older, newer); err != nil {
-		for line := range strings.SplitSeq(err.Error(), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" && line != "incompatible schema changes:" {
-				issues = append(issues, strings.TrimPrefix(line, "- "))
-			}
+		if incompat, ok := errors.AsType[*schema.IncompatibleError](err); ok {
+			issues = append(issues, incompat.Changes...)
+		} else {
+			issues = append(issues, err.Error())
 		}
 	}
 	return issues

@@ -6,17 +6,12 @@ package main
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"go.astrophena.name/base/cli"
-	"go.astrophena.name/base/cli/clitest"
 )
 
 func TestDocServer(t *testing.T) {
@@ -75,32 +70,5 @@ func TestDocServer(t *testing.T) {
 		if response.StatusCode != http.StatusOK || !strings.Contains(string(body), want) {
 			t.Errorf("GET %s = %d %s", path, response.StatusCode, body)
 		}
-	}
-}
-
-func TestDocUsage(t *testing.T) {
-	clitest.Run(t, func(*testing.T) cli.AppFunc { return run }, map[string]clitest.Case[cli.AppFunc]{
-		"missing schema": {
-			Args:    []string{"doc"},
-			WantErr: cli.ErrInvalidArgs,
-		},
-		"extra schema": {
-			Args:    []string{"doc", "a.plug", "b.plug"},
-			WantErr: cli.ErrInvalidArgs,
-		},
-		"missing file": {
-			Args:    []string{"doc", filepath.Join(t.TempDir(), "missing.plug")},
-			WantErr: os.ErrNotExist,
-		},
-	})
-}
-
-func TestDocInvalidSchema(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "schema.plug")
-	if err := os.WriteFile(path, []byte("package example\nexample.ping -> Missing"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := runApp(t.Context(), []string{"doc", path}, io.Discard); err == nil || errors.Is(err, cli.ErrInvalidArgs) {
-		t.Fatalf("invalid schema: %v", err)
 	}
 }

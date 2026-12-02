@@ -7,7 +7,6 @@ package main
 import (
 	"bytes"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -18,9 +17,8 @@ import (
 	"go.astrophena.name/plug/internal/schema"
 )
 
-func runGenerate(args []string) error {
-	fs := flag.NewFlagSet("plug generate", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+func runGenerate(args []string, stdout io.Writer) error {
+	fs := newFlagSet("plug generate")
 
 	var (
 		out        = fs.String("o", "", "generated Go, TypeScript, or JSON output `path`")
@@ -36,6 +34,9 @@ func runGenerate(args []string) error {
 	if *out == "" || fs.NArg() != 1 {
 		return fmt.Errorf("%w: usage: plug generate [-check] [-http-client|-ts|-json] -o OUTPUT SCHEMA.plug", cli.ErrInvalidArgs)
 	}
+	if *check && *out == "-" {
+		return fmt.Errorf("%w: cannot use -check with stdout output", cli.ErrInvalidArgs)
+	}
 	if *httpClient && *ts {
 		return fmt.Errorf("%w: cannot specify both -http-client and -ts", cli.ErrInvalidArgs)
 	}
@@ -50,18 +51,18 @@ func runGenerate(args []string) error {
 	}
 
 	var (
-		meta = schema.RuntimeSchema(s)
+		sch  = schema.RuntimeSchema(s)
 		data []byte
 	)
 	switch {
 	case *httpClient:
-		data, err = generate.GoHTTPClient(meta)
+		data, err = generate.GoHTTPClient(sch)
 	case *ts:
-		data, err = generate.TypeScript(meta)
+		data, err = generate.TypeScript(sch)
 	case *json:
-		data, err = generate.JSON(meta)
+		data, err = generate.JSON(sch)
 	default:
-		data, err = generate.Go(meta)
+		data, err = generate.Go(sch)
 	}
 	if err != nil {
 		return err
@@ -79,7 +80,7 @@ func runGenerate(args []string) error {
 	}
 
 	if *out == "-" {
-		_, err := os.Stdout.Write(data)
+		_, err := stdout.Write(data)
 		return err
 	}
 	if err := writeAtomic(*out, data); err != nil {

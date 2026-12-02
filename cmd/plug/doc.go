@@ -15,8 +15,8 @@ Choose -http-client for a standalone Go HTTP client, -ts for TypeScript types
 and a fetch client, or -json for resolved types, wire IDs, and schema hashes.
 The Go HTTP client uses only the standard library.
 
-Generation replaces the output atomically.
-Add -check to report missing or stale output without writing.
+Generation replaces the output atomically; pass -o - to write to stdout.
+Add -check to report missing or stale output without writing (not with -o -).
 
 # Browse documentation
 
@@ -37,8 +37,6 @@ Ctrl-C stops the server. Restart it after schema changes.
 	$ plug check OLD.plug NEW.plug
 
 Check whether the new schema is an additive replacement for the old one.
-Add declarations, constructors to existing sums, and optional fields.
-Required fields, access rules, and existing HTTP bindings must stay unchanged.
 
 # Lint schemas
 
@@ -65,7 +63,7 @@ Transport authentication still applies.
 
 Lint tracked .plug files from the Git index and check compatibility against HEAD.
 Unstaged edits do not affect the result.
-A higher major version in the same package starts a new compatibility family.
+A new version in the same package starts a separate compatibility family.
 
 The directory defaults to the current directory.
 Diagnostics go to stderr.
