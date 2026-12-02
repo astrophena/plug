@@ -110,7 +110,7 @@ func TestBrowser(t *testing.T) {
 			status: http.StatusOK,
 			contains: []string{
 				"greeter.listUsers lists at most the requested number of users.",
-				"limit specifies the maximum number of users to return.",
+				"limit is the maximum number of users to return.",
 				`<th>Description</th>`,
 				`value="/v1/users?limit=1"`,
 				`https://api.example.test/v1/users?limit=1`,
@@ -120,7 +120,7 @@ func TestBrowser(t *testing.T) {
 			path:   "/types/User",
 			status: http.StatusOK,
 			contains: []string{
-				"user represents a user known to the greeter.",
+				"user is a greeter user.",
 				`<span class="field-presence required">Required</span>`,
 				`<span class="field-presence optional">Optional</span>`,
 				`<span class="primitive">string</span>?`,

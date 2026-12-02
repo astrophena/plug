@@ -356,7 +356,7 @@ func TestREPLHighlight(t *testing.T) {
 	r.send(t, "\x03")
 	r.until(t, "\r\n"+replPrompt)
 	r.send(t, "greeter.getUser\r")
-	out := r.until(t, "Use the [UserID] returned by [greeter.listUsers].\r\n\r\n"+replPrompt)
+	out := r.until(t, "Use a [UserID] returned by [greeter.listUsers].\r\n\r\n"+replPrompt)
 	if !strings.Contains(out, "\x1b[34mgreeter.getUser\x1b[39m") || strings.Contains(out, "<function") {
 		t.Fatalf("method did not show highlighted documentation: %q", out)
 	}

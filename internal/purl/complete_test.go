@@ -118,7 +118,7 @@ func TestHelpHighlighting(t *testing.T) {
 				t.Fatal("builtin descriptions are colored")
 			}
 			if command == ":help greeter.getUser" {
-				for _, prose := range []string{"\n\ngreeter.getUser returns the requested user.\n", "\n  - A [User] when the caller can read it.\n"} {
+				for _, prose := range []string{"\n\ngreeter.getUser returns the requested user.\n", "\n  - A [User] if found and allowed.\n"} {
 					if !strings.Contains(colored, prose) {
 						t.Fatal("ordinary documentation text is colored")
 					}

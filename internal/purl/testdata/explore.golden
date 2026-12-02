@@ -35,18 +35,18 @@ greeter.getUser returns the requested user.
 
 # Lookup
 
-The lookup uses a stable [UserID]:
+Look up a user by [UserID]:
 
-	greeter.getUser id: 1
+	greeter.getUser(id: 1)
 
-Possible results include:
+Results:
 
-  - A [User] when the caller can read it.
-  - A [LookupError] when the lookup fails.
+  - A [User] if found and allowed.
+  - A [LookupError] if the lookup fails.
 
-id: id identifies the user to look up.
+id: id is the user to look up.
 
-Use the [UserID] returned by [greeter.listUsers].
+Use a [UserID] returned by [greeter.listUsers].
 
 "Alice"
 -- nil.purl --
