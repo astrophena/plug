@@ -62,6 +62,10 @@ func (g *tsGenerator) writeTypes() {
 
 	for _, name := range g.groupNames {
 		typ := g.types[name]
+		var (
+			paramDecl = g.tsTypeParamDecl(typ)
+			paramArgs = g.tsTypeParamArgs(typ)
+		)
 		if !g.isSum(name) {
 			var (
 				c      = typ.Constructors[0]
@@ -72,7 +76,7 @@ func (g *tsGenerator) writeTypes() {
 			if typ.Error {
 				g.writeErrorClass(tsName, c.Name, c.Fields, false)
 			} else {
-				g.writeInterface(tsName, c.Fields, "")
+				g.writeInterface(tsName+paramDecl, c.Fields, "")
 			}
 			g.line("")
 			continue
@@ -82,24 +86,24 @@ func (g *tsGenerator) writeTypes() {
 		var variantNames []string
 		for _, c := range typ.Constructors {
 			variant := names.Go(c.Name)
-			variantNames = append(variantNames, variant)
+			variantNames = append(variantNames, variant+paramArgs)
 
 			g.doc(variant, c.Name, fmt.Sprintf("is the %s variant of %s.", c.Name, name), c.Documentation)
 			if typ.Error {
 				g.writeErrorClass(variant, c.Name, c.Fields, true)
 			} else {
 				discriminator := fmt.Sprintf("type: %s;", strconv.Quote(c.Name))
-				g.writeInterface(variant, c.Fields, discriminator)
+				g.writeInterface(variant+paramDecl, c.Fields, discriminator)
 			}
 			g.line("")
 		}
 
 		g.doc(sumName, name, fmt.Sprintf("is the %s sum type.", name), typ.Documentation)
-		declaration := fmt.Sprintf("export type %s = %s;", sumName, strings.Join(variantNames, " | "))
+		declaration := fmt.Sprintf("export type %s%s = %s;", sumName, paramDecl, strings.Join(variantNames, " | "))
 		if len(declaration) <= 80 {
 			g.line("%s", declaration)
 		} else {
-			g.line("export type %s =", sumName)
+			g.line("export type %s%s =", sumName, paramDecl)
 			for i, variant := range variantNames {
 				if i == len(variantNames)-1 {
 					g.line("  | %s;", variant)
@@ -442,23 +446,61 @@ func (g *tsGenerator) writeClientMethod(hm httpMethod) {
 	g.line("  }")
 }
 
-func (g *tsGenerator) tsType(ref plug.TypeExpr) string {
-	var result string
-	if ref.Element != nil {
-		result = g.tsType(*ref.Element) + "[]"
-	} else if ref.Kind == plug.TypeExprPrimitive {
-		result = tsPrimitiveType(ref.Name)
-	} else {
-		result = names.Go(ref.Name)
+func (g *tsGenerator) tsTypeParamDecl(typ plug.Type) string {
+	if len(typ.TypeParams) == 0 {
+		return ""
 	}
-	return result
+	needsKey := g.mapKeyParams[typ.Name]
+	parts := make([]string, len(typ.TypeParams))
+	for i, p := range typ.TypeParams {
+		name := names.Go(p)
+		if needsKey[p] {
+			name += " extends string | number"
+		}
+		parts[i] = name
+	}
+	return "<" + strings.Join(parts, ", ") + ">"
+}
+
+func (g *tsGenerator) tsTypeParamArgs(typ plug.Type) string {
+	if len(typ.TypeParams) == 0 {
+		return ""
+	}
+	parts := make([]string, len(typ.TypeParams))
+	for i, p := range typ.TypeParams {
+		parts[i] = names.Go(p)
+	}
+	return "<" + strings.Join(parts, ", ") + ">"
+}
+
+func (g *tsGenerator) tsType(ref plug.TypeExpr) string {
+	switch ref.Kind {
+	case plug.TypeExprList:
+		return g.tsType(*ref.Element) + "[]"
+	case plug.TypeExprMap:
+		return "Record<" + g.tsType(*ref.Key) + ", " + g.tsType(*ref.Value) + ">"
+	case plug.TypeExprPrimitive:
+		return tsPrimitiveType(ref.Name)
+	case plug.TypeExprTypeParam:
+		return names.Go(ref.Name)
+	default:
+		result := names.Go(ref.Name)
+		if len(ref.TypeArgs) > 0 {
+			args := make([]string, len(ref.TypeArgs))
+			for i, arg := range ref.TypeArgs {
+				args[i] = g.tsType(arg)
+			}
+			result += "<" + strings.Join(args, ", ") + ">"
+		}
+		return result
+	}
 }
 
 func tsPrimitiveType(name string) string {
 	switch name {
 	case "bool":
 		return "boolean"
-	case "bytes", "string":
+	case "bytes", "string", "time":
 		return "string"
 	case "f64", "i32", "i64", "u32", "u64":
 		return "number"

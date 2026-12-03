@@ -5,7 +5,9 @@
 package generate
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 )
 
@@ -34,5 +36,28 @@ func TestTypeScript(t *testing.T) {
 	cmd.Dir = "testdata/typescript"
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated TypeScript: %v\n%s", err, out)
+	}
+}
+
+func TestTypeScriptGenerics(t *testing.T) {
+	s := readSchema(t, "internal/generics/schema.plug")
+	got, err := TypeScript(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deno, err := exec.LookPath("deno")
+	if err != nil {
+		t.Skip("deno is not installed")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "generics.ts")
+	if err := os.WriteFile(path, got, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), deno, "check", "--no-config", "--no-lock", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("deno check generated generic TypeScript: %v\n%s\n%s", err, out, got)
 	}
 }

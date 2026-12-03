@@ -59,17 +59,21 @@ func (g *generator) writeImports() {
 	var (
 		hasRaw        = slices.ContainsFunc(g.schema.Methods, func(m plug.Method) bool { return isRaw(m.Response) })
 		hasHTTPFields = g.hasHTTPFields()
-		needsFmt      = (g.hasHTTP && g.hasSums()) || hasHTTPFields || slices.ContainsFunc(g.errorConstructors, func(c constructor) bool { return len(c.Fields) > 0 })
+		hasSumFields  = g.hasSumFields()
+		needsJSON     = g.hasHTTP && (g.hasSums() || hasSumFields || hasHTTPFields)
+		needsJSONText = g.hasHTTP && (hasSumFields || hasHTTPFields)
+		needsFmt      = (g.hasHTTP && (g.hasSums() || hasSumFields || hasHTTPFields)) || slices.ContainsFunc(g.errorConstructors, func(c constructor) bool { return len(c.Fields) > 0 })
+		needsTime     = g.usesTime()
 	)
 
 	g.line("import (")
 	if len(g.schema.Methods) > 0 {
 		g.line("\t\"context\"")
 	}
-	if g.hasHTTP && (g.hasSums() || hasHTTPFields) {
+	if needsJSON {
 		g.line("\t\"encoding/json/v2\"")
 	}
-	if g.hasHTTP && (g.hasSumFields() || hasHTTPFields) {
+	if needsJSONText {
 		g.line("\t\"encoding/json/jsontext\"")
 	}
 	if len(g.errorConstructors) > 0 {
@@ -80,6 +84,9 @@ func (g *generator) writeImports() {
 	}
 	if hasRaw {
 		g.line("\t\"net\"")
+	}
+	if needsTime {
+		g.line("\t\"time\"")
 	}
 	g.line("")
 	g.line("\tplug %q", runtimeImport)
@@ -169,12 +176,24 @@ func newGoGenerator(idx schemaIndex, native bool) goGenerator {
 
 func (g *goGenerator) goType(ref plug.TypeExpr) string {
 	var base string
-	if ref.Element != nil {
+	switch ref.Kind {
+	case plug.TypeExprList:
 		base = "[]" + g.goType(*ref.Element)
-	} else if ref.Kind == plug.TypeExprPrimitive {
+	case plug.TypeExprMap:
+		base = "map[" + g.goType(*ref.Key) + "]" + g.goType(*ref.Value)
+	case plug.TypeExprPrimitive:
 		base = primitiveGoType(ref.Name)
-	} else {
+	case plug.TypeExprTypeParam:
 		base = names.Go(ref.Name)
+	default:
+		base = names.Go(ref.Name)
+		if len(ref.TypeArgs) > 0 {
+			args := make([]string, len(ref.TypeArgs))
+			for i, arg := range ref.TypeArgs {
+				args[i] = g.goType(arg)
+			}
+			base += "[" + strings.Join(args, ", ") + "]"
+		}
 	}
 
 	if ref.Optional {
@@ -183,11 +202,66 @@ func (g *goGenerator) goType(ref plug.TypeExpr) string {
 	return base
 }
 
-func (g *goGenerator) typeContainsSum(ref plug.TypeExpr) bool {
-	if ref.Element != nil {
-		return g.typeContainsSum(*ref.Element)
+func (g *goGenerator) goTypeParamDecl(typ plug.Type) string {
+	if len(typ.TypeParams) == 0 {
+		return ""
 	}
-	return g.isSum(ref.Name)
+	needsKey := g.mapKeyParams[typ.Name]
+	constraint := func(p string) string {
+		if needsKey[p] {
+			return "comparable"
+		}
+		return "any"
+	}
+	var parts []string
+	for i := 0; i < len(typ.TypeParams); {
+		c := constraint(typ.TypeParams[i])
+		j := i + 1
+		for j < len(typ.TypeParams) && constraint(typ.TypeParams[j]) == c {
+			j++
+		}
+		group := make([]string, j-i)
+		for k := i; k < j; k++ {
+			group[k-i] = names.Go(typ.TypeParams[k])
+		}
+		parts = append(parts, strings.Join(group, ", ")+" "+c)
+		i = j
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+func (g *goGenerator) goTypeParamArgs(typ plug.Type) string {
+	if len(typ.TypeParams) == 0 {
+		return ""
+	}
+	return "[" + g.goMarkerArgs(typ) + "]"
+}
+
+func (g *goGenerator) goMarkerArgs(typ plug.Type) string {
+	if len(typ.TypeParams) == 0 {
+		return ""
+	}
+	parts := make([]string, len(typ.TypeParams))
+	for i, p := range typ.TypeParams {
+		parts[i] = names.Go(p)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (g *goGenerator) typeContainsSum(ref plug.TypeExpr) bool {
+	switch ref.Kind {
+	case plug.TypeExprList:
+		return ref.Element != nil && g.typeContainsSum(*ref.Element)
+	case plug.TypeExprMap:
+		return ref.Value != nil && g.typeContainsSum(*ref.Value)
+	case plug.TypeExprTypeParam:
+		return true
+	case plug.TypeExprNamed:
+		if g.isSum(ref.Name) || len(ref.TypeArgs) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *goGenerator) writeStruct(name string, fields []plug.Field) {
@@ -263,6 +337,11 @@ func (g *goGenerator) writeTypes() {
 
 	for _, name := range g.groupNames {
 		typ := g.types[name]
+		var (
+			paramDecl  = g.goTypeParamDecl(typ)
+			paramArgs  = g.goTypeParamArgs(typ)
+			markerArgs = g.goMarkerArgs(typ)
+		)
 		if !g.isSum(name) {
 			var (
 				c      = typ.Constructors[0]
@@ -270,7 +349,7 @@ func (g *goGenerator) writeTypes() {
 			)
 
 			g.doc(goName, c.Name, fmt.Sprintf("is the %s record.", name), c.Documentation)
-			g.writeStruct(goName, c.Fields)
+			g.writeStruct(goName+paramDecl, c.Fields)
 
 			if typ.Error {
 				g.writeErrorMethod(goName, c.Name, c.Fields)
@@ -281,8 +360,8 @@ func (g *goGenerator) writeTypes() {
 
 		goName := names.Go(name)
 		g.doc(goName, name, fmt.Sprintf("is the %s sum type.", name), typ.Documentation)
-		g.line("type %s interface {", goName)
-		g.line("\tplug%s()", goName)
+		g.line("type %s%s interface {", goName, paramDecl)
+		g.line("\tplug%s(%s)", goName, markerArgs)
 		if typ.Error {
 			g.line("\terror")
 		}
@@ -293,8 +372,8 @@ func (g *goGenerator) writeTypes() {
 			variant := names.Go(c.Name)
 
 			g.doc(variant, c.Name, fmt.Sprintf("is the %s variant of %s.", c.Name, name), c.Documentation)
-			g.writeStruct(variant, c.Fields)
-			g.line("func (*%s) plug%s() {}", variant, goName)
+			g.writeStruct(variant+paramDecl, c.Fields)
+			g.line("func (*%s%s) plug%s(%s) {}", variant, paramArgs, goName, markerArgs)
 			g.line("")
 
 			if typ.Error {
@@ -305,7 +384,7 @@ func (g *goGenerator) writeTypes() {
 
 		unknown := "Unknown" + goName
 		g.line("// %s holds an unknown %s constructor.", unknown, name)
-		g.line("type %s struct {", unknown)
+		g.line("type %s%s struct {", unknown, paramDecl)
 		if g.native {
 			g.line("\t// ConstructorID is the unknown wire constructor ID.")
 			g.line("\tConstructorID uint32")
@@ -319,7 +398,7 @@ func (g *goGenerator) writeTypes() {
 		}
 		g.line("}")
 		g.line("")
-		g.line("func (*%s) plug%s() {}", unknown, goName)
+		g.line("func (*%s%s) plug%s(%s) {}", unknown, paramArgs, goName, markerArgs)
 		g.line("")
 
 		if typ.Error {
@@ -414,6 +493,8 @@ func primitiveGoType(name string) string {
 		return "int64"
 	case "string":
 		return "string"
+	case "time":
+		return "time.Time"
 	case "u32":
 		return "uint32"
 	case "u64":

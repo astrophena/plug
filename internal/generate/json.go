@@ -52,6 +52,7 @@ func JSON(s plug.Schema) ([]byte, error) {
 		}
 		document.Types[i] = jsonType{
 			Name:          typ.Name,
+			TypeParams:    typ.TypeParams,
 			Documentation: typ.Documentation,
 			Kind:          typ.Kind.String(),
 			Underlying:    typ.Underlying,
@@ -126,6 +127,7 @@ type jsonPermission struct {
 
 type jsonType struct {
 	Name          string            `json:"name"`
+	TypeParams    []string          `json:"type_params,omitempty"`
 	Documentation string            `json:"documentation"`
 	Kind          string            `json:"kind"`
 	Underlying    string            `json:"underlying"`
@@ -148,10 +150,13 @@ type jsonField struct {
 }
 
 type jsonTypeExpr struct {
-	Kind     string        `json:"kind"`
-	Name     string        `json:"name,omitempty"`
-	Element  *jsonTypeExpr `json:"element,omitempty"`
-	Optional bool          `json:"optional"`
+	Kind     string         `json:"kind"`
+	Name     string         `json:"name,omitempty"`
+	Element  *jsonTypeExpr  `json:"element,omitempty"`
+	Key      *jsonTypeExpr  `json:"key,omitempty"`
+	Value    *jsonTypeExpr  `json:"value,omitempty"`
+	TypeArgs []jsonTypeExpr `json:"type_args,omitempty"`
+	Optional bool           `json:"optional"`
 }
 
 type jsonMethod struct {
@@ -199,6 +204,20 @@ func jsonTypeExpression(expr plug.TypeExpr) jsonTypeExpr {
 	if expr.Element != nil {
 		element := jsonTypeExpression(*expr.Element)
 		result.Element = &element
+	}
+	if expr.Key != nil {
+		key := jsonTypeExpression(*expr.Key)
+		result.Key = &key
+	}
+	if expr.Value != nil {
+		val := jsonTypeExpression(*expr.Value)
+		result.Value = &val
+	}
+	if len(expr.TypeArgs) > 0 {
+		result.TypeArgs = make([]jsonTypeExpr, len(expr.TypeArgs))
+		for i, arg := range expr.TypeArgs {
+			result.TypeArgs[i] = jsonTypeExpression(arg)
+		}
 	}
 	return result
 }

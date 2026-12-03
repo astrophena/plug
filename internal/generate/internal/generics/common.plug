@@ -1,0 +1,22 @@
+// common defines shared pagination and error types.
+package common version 1
+
+// Cursor continues a listing.
+type Cursor = string
+
+// page holds a page of items and an optional cursor.
+page
+  // items contains the page elements.
+  items: list<T>
+  // next continues the listing when present.
+  next: Cursor?
+= Page<T>
+
+// APIError is an application error.
+type APIError
+
+// notFound reports a missing resource.
+notFound
+  // id identifies the missing resource.
+  id: string
+= APIError httpStatus 404

@@ -4,6 +4,8 @@
   "internal/rawtest/rawtest_plug.go",
   "internal/browser/browser_templ.go",
   "internal/generate/internal/fields/bindings.go",
+  "internal/generate/internal/generics/bindings.go",
+  "internal/generate/internal/generics/httpclient/client.go",
   "internal/generate/internal/**/client.go"
 ]
 -- copyright/template.templ --

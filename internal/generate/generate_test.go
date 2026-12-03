@@ -104,11 +104,11 @@ func mustParse(t *testing.T, src string) plug.Schema {
 func readSchema(t *testing.T, path string) plug.Schema {
 	t.Helper()
 
-	src, err := os.ReadFile(path)
+	s, err := schema.ParseFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mustParse(t, string(src))
+	return schema.RuntimeSchema(s)
 }
 
 func snapshot(t *testing.T, path string, got []byte) {

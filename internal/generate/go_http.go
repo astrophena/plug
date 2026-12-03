@@ -383,6 +383,8 @@ func (g *goHTTPGenerator) scalarFormatExpr(expr string, ref plug.TypeExpr) strin
 		return "strconv.FormatFloat(float64(" + expr + "), 'g', -1, 64)"
 	case "bytes":
 		return "base64.StdEncoding.EncodeToString(" + expr + ")"
+	case "time":
+		return expr + ".UTC().Format(time.RFC3339Nano)"
 	default:
 		return "fmt.Sprint(" + expr + ")"
 	}
@@ -442,6 +444,9 @@ func (g *goHTTPGenerator) urlImports() []string {
 	}
 	if useStrconv {
 		imports = append(imports, "strconv")
+	}
+	if g.usesTime() {
+		imports = append(imports, "time")
 	}
 	return imports
 }

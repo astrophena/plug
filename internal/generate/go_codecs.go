@@ -69,22 +69,48 @@ func (g *generator) writeRequestCodec(goName string, fields []plug.Field) {
 	g.line("")
 }
 
-func (g *generator) writeRecordCodec(name string, c plug.Constructor) {
-	goName := names.Go(name)
+func (g *generator) codecParamArgs(typ plug.Type) string {
+	parts := make([]string, len(typ.TypeParams))
+	for i, p := range typ.TypeParams {
+		goP := names.Go(p)
+		parts[i] = "codec" + goP + " plugimpl.Codec[" + goP + "]"
+	}
+	return strings.Join(parts, ", ")
+}
 
-	g.line("var %s = plugimpl.Codec[%s]{", codecName(name), goName)
-	g.line("\tEncode: func(enc *plugimpl.Encoder, v %s) {", goName)
-	g.line("\t\tbody := enc.BeginRecord()")
-	g.writeEncodeFields("\t\t", c.Fields)
-	g.line("\t\tenc.EndValue(body)")
-	g.line("\t},")
-	g.line("\tDecode: func(dec *plugimpl.Decoder) (v %s) {", goName)
-	g.line("\t\tbody := dec.BeginRecord()")
-	g.writeDecodeFields("\t\t", c.Fields)
-	g.line("\t\tdec.FinishValue(body)")
-	g.line("\t\treturn v")
-	g.line("\t},")
-	g.line("}")
+func (g *generator) writeRecordCodec(name string, c plug.Constructor) {
+	var (
+		typ       = g.types[name]
+		goName    = names.Go(name)
+		paramArgs = g.goTypeParamArgs(typ)
+		fullType  = goName + paramArgs
+		indent    = "\t"
+	)
+
+	if len(typ.TypeParams) > 0 {
+		g.line("func %s%s(%s) plugimpl.Codec[%s] {", codecName(name), g.goTypeParamDecl(typ), g.codecParamArgs(typ), fullType)
+		g.line("\treturn plugimpl.Codec[%s]{", fullType)
+		indent = "\t\t"
+	} else {
+		g.line("var %s = plugimpl.Codec[%s]{", codecName(name), fullType)
+	}
+	g.line("%sEncode: func(enc *plugimpl.Encoder, v %s) {", indent, fullType)
+	g.line("%s\tbody := enc.BeginRecord()", indent)
+	g.writeEncodeFields(indent+"\t", c.Fields)
+	g.line("%s\tenc.EndValue(body)", indent)
+	g.line("%s},", indent)
+	g.line("%sDecode: func(dec *plugimpl.Decoder) (v %s) {", indent, fullType)
+	g.line("%s\tbody := dec.BeginRecord()", indent)
+	g.writeDecodeFields(indent+"\t", c.Fields)
+	g.line("%s\tdec.FinishValue(body)", indent)
+	g.line("%s\treturn v", indent)
+	g.line("%s},", indent)
+	if len(typ.TypeParams) > 0 {
+		g.line("\t}")
+		g.line("}")
+	} else {
+		g.line("}")
+	}
 	g.line("")
 }
 
@@ -96,57 +122,74 @@ func (g *generator) writeNilGuard(indent, result string) {
 }
 
 func (g *generator) writeSumCodec(result string, ctors []plug.Constructor) {
-	goName := names.Go(result)
+	var (
+		typ       = g.types[result]
+		goName    = names.Go(result)
+		paramArgs = g.goTypeParamArgs(typ)
+		fullType  = goName + paramArgs
+		indent    = "\t"
+	)
 
-	g.line("var %s = plugimpl.Codec[%s]{", codecName(result), goName)
-	g.line("\tEncode: func(enc *plugimpl.Encoder, v %s) {", goName)
-	g.line("\t\tswitch v := v.(type) {")
+	if len(typ.TypeParams) > 0 {
+		g.line("func %s%s(%s) plugimpl.Codec[%s] {", codecName(result), g.goTypeParamDecl(typ), g.codecParamArgs(typ), fullType)
+		g.line("\treturn plugimpl.Codec[%s]{", fullType)
+		indent = "\t\t"
+	} else {
+		g.line("var %s = plugimpl.Codec[%s]{", codecName(result), fullType)
+	}
+	g.line("%sEncode: func(enc *plugimpl.Encoder, v %s) {", indent, fullType)
+	g.line("%s\tswitch v := v.(type) {", indent)
 	for _, c := range ctors {
-		variant := names.Go(c.Name)
-		g.line("\t\tcase *%s:", variant)
-		g.writeNilGuard("\t\t\t", result)
-		g.line("\t\t\tbody := enc.BeginSum(%s)", constructorIDName(c.Name))
-		g.writeEncodeFields("\t\t\t", c.Fields)
-		g.line("\t\t\tenc.EndValue(body)")
+		variant := names.Go(c.Name) + paramArgs
+		g.line("%s\tcase *%s:", indent, variant)
+		g.writeNilGuard(indent+"\t\t", result)
+		g.line("%s\t\tbody := enc.BeginSum(%s)", indent, constructorIDName(c.Name))
+		g.writeEncodeFields(indent+"\t\t", c.Fields)
+		g.line("%s\t\tenc.EndValue(body)", indent)
 	}
 
-	unknownName := "Unknown" + goName
-	g.line("\t\tcase *%s:", unknownName)
-	g.writeNilGuard("\t\t\t", result)
-	g.line("\t\t\tbody := enc.BeginSum(v.ConstructorID)")
-	g.line("\t\t\tenc.Raw(v.Payload)")
-	g.line("\t\t\tenc.EndValue(body)")
-	g.line("\t\tdefault:")
-	g.line("\t\t\tenc.Unsupported(%q, v)", result)
-	g.line("\t\t}")
-	g.line("\t},")
-	g.line("\tDecode: func(dec *plugimpl.Decoder) %s {", goName)
-	g.line("\t\tid, body := dec.BeginSum()")
-	g.line("\t\tswitch id {")
+	unknownName := "Unknown" + goName + paramArgs
+	g.line("%s\tcase *%s:", indent, unknownName)
+	g.writeNilGuard(indent+"\t\t", result)
+	g.line("%s\t\tbody := enc.BeginSum(v.ConstructorID)", indent)
+	g.line("%s\t\tenc.Raw(v.Payload)", indent)
+	g.line("%s\t\tenc.EndValue(body)", indent)
+	g.line("%s\tdefault:", indent)
+	g.line("%s\t\tenc.Unsupported(%q, v)", indent, result)
+	g.line("%s\t}", indent)
+	g.line("%s},", indent)
+	g.line("%sDecode: func(dec *plugimpl.Decoder) %s {", indent, fullType)
+	g.line("%s\tid, body := dec.BeginSum()", indent)
+	g.line("%s\tswitch id {", indent)
 	for _, c := range ctors {
-		variant := names.Go(c.Name)
-		g.line("\t\tcase %s:", constructorIDName(c.Name))
-		g.line("\t\t\tif !plugimpl.Reserve[%s](dec, 1) {", variant)
-		g.line("\t\t\t\treturn nil")
-		g.line("\t\t\t}")
-		g.line("\t\t\tv := new(%s)", variant)
-		g.writeDecodeFields("\t\t\t", c.Fields)
-		g.line("\t\t\tdec.FinishValue(body)")
-		g.line("\t\t\treturn v")
+		variant := names.Go(c.Name) + paramArgs
+		g.line("%s\tcase %s:", indent, constructorIDName(c.Name))
+		g.line("%s\t\tif !plugimpl.Reserve[%s](dec, 1) {", indent, variant)
+		g.line("%s\t\t\treturn nil", indent)
+		g.line("%s\t\t}", indent)
+		g.line("%s\t\tv := new(%s)", indent, variant)
+		g.writeDecodeFields(indent+"\t\t", c.Fields)
+		g.line("%s\t\tdec.FinishValue(body)", indent)
+		g.line("%s\t\treturn v", indent)
 	}
-	g.line("\t\tdefault:")
-	g.line("\t\t\tif !plugimpl.Reserve[%s](dec, 1) {", unknownName)
-	g.line("\t\t\t\treturn nil")
-	g.line("\t\t\t}")
-	g.line("\t\t\tv := &%s{", unknownName)
-	g.line("\t\t\t\tConstructorID: id,")
-	g.line("\t\t\t\tPayload: dec.CopyRemaining(),")
-	g.line("\t\t\t}")
-	g.line("\t\t\tdec.FinishValue(body)")
-	g.line("\t\t\treturn v")
-	g.line("\t\t}")
-	g.line("\t},")
-	g.line("}")
+	g.line("%s\tdefault:", indent)
+	g.line("%s\t\tif !plugimpl.Reserve[%s](dec, 1) {", indent, unknownName)
+	g.line("%s\t\t\treturn nil", indent)
+	g.line("%s\t\t}", indent)
+	g.line("%s\t\tv := &%s{", indent, unknownName)
+	g.line("%s\t\t\tConstructorID: id,", indent)
+	g.line("%s\t\t\tPayload: dec.CopyRemaining(),", indent)
+	g.line("%s\t\t}", indent)
+	g.line("%s\t\tdec.FinishValue(body)", indent)
+	g.line("%s\t\treturn v", indent)
+	g.line("%s\t}", indent)
+	g.line("%s},", indent)
+	if len(typ.TypeParams) > 0 {
+		g.line("\t}")
+		g.line("}")
+	} else {
+		g.line("}")
+	}
 	g.line("")
 }
 
@@ -286,12 +329,24 @@ func (g *generator) writeDecodeFields(indent string, fields []plug.Field) {
 
 func (g *generator) codec(ref plug.TypeExpr) string {
 	var result string
-	if ref.Element != nil {
+	switch ref.Kind {
+	case plug.TypeExprList:
 		result = "plugimpl.ListCodec(" + g.codec(*ref.Element) + ")"
-	} else if ref.Kind == plug.TypeExprPrimitive {
+	case plug.TypeExprMap:
+		result = "plugimpl.MapCodec(" + g.codec(*ref.Key) + ", " + g.codec(*ref.Value) + ")"
+	case plug.TypeExprPrimitive:
 		result = primitiveCodec(ref.Name)
-	} else {
+	case plug.TypeExprTypeParam:
+		result = "codec" + names.Go(ref.Name)
+	default:
 		result = codecName(ref.Name)
+		if len(ref.TypeArgs) > 0 {
+			args := make([]string, len(ref.TypeArgs))
+			for i, arg := range ref.TypeArgs {
+				args[i] = g.codec(arg)
+			}
+			result += "(" + strings.Join(args, ", ") + ")"
+		}
 	}
 
 	if ref.Optional {
@@ -314,6 +369,8 @@ func primitiveCodec(name string) string {
 		return "plugimpl.I64Codec"
 	case "string":
 		return "plugimpl.StringCodec"
+	case "time":
+		return "plugimpl.TimeCodec"
 	case "u32":
 		return "plugimpl.U32Codec"
 	case "u64":

@@ -31,6 +31,16 @@ func TestFixtures(t *testing.T) {
 			"internal/fields/bindings.go",
 			Go,
 		},
+		"generics bindings": {
+			"internal/generics/schema.plug",
+			"internal/generics/bindings.go",
+			Go,
+		},
+		"generics HTTP client": {
+			"internal/generics/schema.plug",
+			"internal/generics/httpclient/client.go",
+			GoHTTPClient,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

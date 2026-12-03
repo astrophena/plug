@@ -21,6 +21,7 @@ import (
 type schemaIndex struct {
 	schema            plug.Schema
 	types             map[string]plug.Type
+	mapKeyParams      map[string]map[string]bool
 	groupNames        []string
 	constructors      []constructor
 	errorConstructors []constructor
@@ -75,7 +76,121 @@ func newSchemaIndex(s plug.Schema, httpOnly bool) schemaIndex {
 	if !httpOnly {
 		idx.methods = s.Methods
 	}
+	idx.mapKeyParams = computeMapKeyParams(idx.types)
 	return idx
+}
+
+func computeMapKeyParams(types map[string]plug.Type) map[string]map[string]bool {
+	needs := make(map[string]map[string]bool)
+	for name, typ := range types {
+		if len(typ.TypeParams) > 0 {
+			needs[name] = make(map[string]bool)
+		}
+	}
+	if len(needs) == 0 {
+		return nil
+	}
+
+	var mark func(owner string, expr plug.TypeExpr) bool
+	mark = func(owner string, expr plug.TypeExpr) bool {
+		changed := false
+		switch expr.Kind {
+		case plug.TypeExprList:
+			if expr.Element != nil {
+				return mark(owner, *expr.Element)
+			}
+		case plug.TypeExprMap:
+			if expr.Key != nil && expr.Key.Kind == plug.TypeExprTypeParam {
+				if !needs[owner][expr.Key.Name] {
+					needs[owner][expr.Key.Name] = true
+					changed = true
+				}
+			}
+			if expr.Value != nil && mark(owner, *expr.Value) {
+				changed = true
+			}
+		case plug.TypeExprNamed:
+			target := types[expr.Name]
+			for i, arg := range expr.TypeArgs {
+				if i < len(target.TypeParams) && needs[expr.Name][target.TypeParams[i]] && arg.Kind == plug.TypeExprTypeParam {
+					if !needs[owner][arg.Name] {
+						needs[owner][arg.Name] = true
+						changed = true
+					}
+				}
+				if mark(owner, arg) {
+					changed = true
+				}
+			}
+		}
+		return changed
+	}
+
+	for {
+		changed := false
+		for name := range needs {
+			for _, c := range types[name].Constructors {
+				for _, f := range c.Fields {
+					if mark(name, f.Type) {
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	return needs
+}
+
+func (idx *schemaIndex) isGeneric(name string) bool {
+	return len(idx.types[name].TypeParams) > 0
+}
+
+func (idx *schemaIndex) hasGenericTypes() bool {
+	return slices.ContainsFunc(idx.groupNames, idx.isGeneric)
+}
+
+func (idx *schemaIndex) hasNonGenericSums() bool {
+	return slices.ContainsFunc(idx.groupNames, func(name string) bool {
+		return idx.isSum(name) && !idx.isGeneric(name)
+	})
+}
+
+func (idx *schemaIndex) usesTime() bool {
+	var check func(plug.TypeExpr) bool
+	check = func(expr plug.TypeExpr) bool {
+		switch expr.Kind {
+		case plug.TypeExprPrimitive:
+			return expr.Name == "time"
+		case plug.TypeExprList:
+			return expr.Element != nil && check(*expr.Element)
+		case plug.TypeExprMap:
+			return (expr.Key != nil && check(*expr.Key)) || (expr.Value != nil && check(*expr.Value))
+		case plug.TypeExprNamed:
+			return slices.ContainsFunc(expr.TypeArgs, check)
+		}
+		return false
+	}
+	for _, c := range idx.constructors {
+		for _, f := range c.Fields {
+			if check(f.Type) {
+				return true
+			}
+		}
+	}
+	for _, m := range idx.methods {
+		for _, f := range m.Fields {
+			if check(f.Type) {
+				return true
+			}
+		}
+		if check(m.Response) {
+			return true
+		}
+	}
+	return false
 }
 
 func (idx *schemaIndex) isSum(name string) bool {

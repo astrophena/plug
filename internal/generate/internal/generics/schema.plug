@@ -1,0 +1,84 @@
+// generics exercises time, maps, type parameters, and use imports.
+package generics version 1
+
+use "./common.plug"::{Cursor, Page, notFound}
+
+// ItemID identifies an item.
+type ItemID = i64
+
+// Choice is a non-generic sum type.
+type Choice
+
+// left selects the left branch.
+left
+  // label is the branch label.
+  label: string
+= Choice
+
+// right selects the right branch.
+right = Choice
+
+// Result holds either a value or an error detail.
+type Result<T, E>
+
+// ok holds a successful value.
+ok
+  // value is the contained value.
+  value: T
+= Result<T, E>
+
+// err holds an error detail.
+err
+  // detail describes the failure.
+  detail: E
+= Result<T, E>
+
+// dict wraps a map parameterized by key and value types.
+dict
+  // entries stores key-value pairs.
+  entries: map<K, V>
+= Dict<K, V>
+
+// item holds timestamps, maps, and sums.
+item
+  // id identifies the item.
+  id: ItemID
+  // createdAt is the creation timestamp.
+  createdAt: time
+  // labels maps string labels.
+  labels: map<string, string>
+  // choices maps item IDs to sum values.
+  choices: map<ItemID, Choice>
+  // updatedAt is the last update timestamp.
+  updatedAt: time?
+= Item
+
+// badRequest reports an invalid request.
+badRequest
+  // message describes the failure.
+  message: string
+= APIError httpStatus 400
+
+// generics.listItems returns a page of items.
+generics.listItems
+  // since filters items created at or after this time.
+  since: time?
+  // cursor continues the listing.
+  cursor: Cursor?
+-> Page<Item>
+  throws APIError
+  public
+  http GET "/items"
+
+// generics.inspect echoes nested generic and map values.
+generics.inspect
+  // page contains nested generic sums.
+  page: Page<Result<Choice, string>>
+  // dict contains a generic map with integer newtype keys.
+  dict: Dict<ItemID, Choice>
+  // at is a timestamp.
+  at: time
+-> Page<Result<Choice, string>>
+  throws APIError
+  public
+  http POST "/inspect"

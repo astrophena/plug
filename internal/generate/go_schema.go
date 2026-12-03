@@ -52,6 +52,9 @@ func (g *generator) writeSchema() {
 	for _, typ := range s.Types {
 		g.line("\t\t{")
 		g.line("\t\t\tName: %s,", strconv.Quote(typ.Name))
+		if len(typ.TypeParams) > 0 {
+			g.line("\t\t\tTypeParams: []string{%s},", quotedStrings(typ.TypeParams))
+		}
 		g.writeSchemaDoc("\t\t\t", typ.Documentation)
 		g.line("\t\t\tKind: %s,", typeKindLiteral(typ.Kind))
 		if typ.Underlying != "" {
@@ -153,8 +156,21 @@ func typeExprLiteral(expr plug.TypeExpr) string {
 	switch expr.Kind {
 	case plug.TypeExprList:
 		value = "plugimpl.ListType(" + typeExprLiteral(*expr.Element) + ")"
+	case plug.TypeExprMap:
+		value = "plugimpl.MapType(" + typeExprLiteral(*expr.Key) + ", " + typeExprLiteral(*expr.Value) + ")"
+	case plug.TypeExprTypeParam:
+		value = "plugimpl.TypeParamType(" + strconv.Quote(expr.Name) + ")"
 	case plug.TypeExprNamed:
-		value = "plugimpl.NamedType(" + strconv.Quote(expr.Name) + ")"
+		if len(expr.TypeArgs) > 0 {
+			args := make([]string, len(expr.TypeArgs)+1)
+			args[0] = strconv.Quote(expr.Name)
+			for i, arg := range expr.TypeArgs {
+				args[i+1] = typeExprLiteral(arg)
+			}
+			value = "plugimpl.NamedType(" + strings.Join(args, ", ") + ")"
+		} else {
+			value = "plugimpl.NamedType(" + strconv.Quote(expr.Name) + ")"
+		}
 	default:
 		value = "plugimpl.PrimitiveType(" + strconv.Quote(expr.Name) + ")"
 	}

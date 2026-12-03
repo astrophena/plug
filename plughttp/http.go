@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/plugimpl"
@@ -294,6 +295,14 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 		return errors.New("value is required")
 	}
 
+	if expr.Kind == plug.TypeExprPrimitive {
+		if expr.Name == "time" {
+			var t time.Time
+			return json.Unmarshal(raw, &t)
+		}
+		return nil
+	}
+
 	if expr.Kind == plug.TypeExprList {
 		var values []jsontext.Value
 		if err := json.Unmarshal(raw, &values); err != nil {
@@ -311,6 +320,26 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 		return nil
 	}
 
+	if expr.Kind == plug.TypeExprMap {
+		var values map[string]jsontext.Value
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return err
+		}
+		for k, value := range values {
+			if expr.Key != nil {
+				if err := validateMapKey(schema, *expr.Key, k); err != nil {
+					return fmt.Errorf("key %q: %w", k, err)
+				}
+			}
+			if expr.Value != nil {
+				if err := validateJSONValue(schema, *expr.Value, value); err != nil {
+					return fmt.Errorf("key %q: %w", k, err)
+				}
+			}
+		}
+		return nil
+	}
+
 	typ := findType(schema, expr.Name)
 	if typ == nil {
 		return nil
@@ -321,6 +350,8 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 			Name: typ.Underlying,
 		}, raw)
 	}
+
+	env := plugimpl.TypeParamEnv(typ, expr.TypeArgs)
 
 	var values map[string]jsontext.Value
 	if err := json.Unmarshal(raw, &values); err != nil {
@@ -338,7 +369,7 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 		}
 		for _, constructor := range typ.Constructors {
 			if constructor.Name == constructorName {
-				return validateJSONFields(schema, constructor.Fields, values, true)
+				return validateJSONFields(schema, plugimpl.SubstituteFields(constructor.Fields, env), values, true)
 			}
 		}
 		return fmt.Errorf("unknown %s constructor %q", typ.Name, constructorName)
@@ -346,9 +377,32 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 
 	var fields []plug.Field
 	if len(typ.Constructors) == 1 {
-		fields = typ.Constructors[0].Fields
+		fields = plugimpl.SubstituteFields(typ.Constructors[0].Fields, env)
 	}
 	return validateJSONFields(schema, fields, values, false)
+}
+
+func validateMapKey(schema *plug.Schema, expr plug.TypeExpr, raw string) error {
+	name := expr.Name
+	if typ := findType(schema, name); typ != nil && typ.Kind == plug.TypeNewtype {
+		name = typ.Underlying
+	}
+	switch name {
+	case "i32":
+		_, err := strconv.ParseInt(raw, 10, 32)
+		return err
+	case "i64":
+		_, err := strconv.ParseInt(raw, 10, 64)
+		return err
+	case "u32":
+		_, err := strconv.ParseUint(raw, 10, 32)
+		return err
+	case "u64":
+		_, err := strconv.ParseUint(raw, 10, 64)
+		return err
+	default:
+		return nil
+	}
 }
 
 func validateJSONFields(schema *plug.Schema, fields []plug.Field, values map[string]jsontext.Value, sum bool) error {
@@ -448,6 +502,12 @@ func scalarJSON(schema *plug.Schema, expr plug.TypeExpr, value string) (jsontext
 			return nil, fmt.Errorf("parse bytes %q: %w", value, err)
 		}
 		return json.Marshal(data)
+	case "time":
+		t, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			return nil, fmt.Errorf("parse time %q: %w", value, err)
+		}
+		return json.Marshal(t.UTC())
 	default:
 		return json.Marshal(value)
 	}
