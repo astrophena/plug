@@ -114,6 +114,7 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 	}
 
 	for _, typ := range schema.Types {
+		isGeneric := len(typ.TypeParams) > 0
 		for _, ctor := range typ.Constructors {
 			t := plug.TypeExpr{
 				Kind: plug.TypeExprNamed,
@@ -127,16 +128,29 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 			for _, f := range ctor.Fields {
 				fn.params = append(fn.params, f.Name)
 			}
-			fn.invoke = func(ctx context.Context, args []value) (value, error) {
-				r, err := s.coerceFields(ctor.Fields, args)
-				if err != nil {
-					return value{}, err
+			if isGeneric {
+				fn.invoke = func(ctx context.Context, args []value) (value, error) {
+					r := &record{ctor: ctor.Name}
+					for i, f := range ctor.Fields {
+						r.fields = append(r.fields, field{
+							name:  f.Name,
+							value: args[i],
+						})
+					}
+					return value{data: r}, nil
 				}
-				r.ctor = ctor.Name
-				return value{
-					data: r,
-					typ:  &t,
-				}, nil
+			} else {
+				fn.invoke = func(ctx context.Context, args []value) (value, error) {
+					r, err := s.coerceFields(ctor.Fields, args)
+					if err != nil {
+						return value{}, err
+					}
+					r.ctor = ctor.Name
+					return value{
+						data: r,
+						typ:  &t,
+					}, nil
+				}
 			}
 			s.env.bindings[ctor.Name] = ready(value{
 				data: fn,
@@ -350,6 +364,8 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 			}, nil
 		case recordExpr:
 			return s.evalRecord(ctx, env, n)
+		case mapExpr:
+			return s.evalMap(ctx, env, n)
 		case lambdaExpr:
 			fn := &function{
 				name:   "lambda",
@@ -434,6 +450,12 @@ func (s *session) evalIndex(ctx context.Context, env *scope, n indexExpr) (value
 			return value{}, fmt.Errorf("no field %q", key)
 		}
 	}
+	if m, ok := v.data.(*mapValue); ok {
+		if val, ok := m.lookup(i); ok {
+			return val, nil
+		}
+		return value{}, fmt.Errorf("no key %s", format(i, 0))
+	}
 	xs, ok := v.data.([]value)
 	if !ok {
 		return value{}, fmt.Errorf("cannot index %s", typeName(v))
@@ -462,6 +484,30 @@ func (s *session) evalRecord(ctx context.Context, env *scope, n recordExpr) (val
 	}
 	return value{
 		data: r,
+	}, nil
+}
+
+func (s *session) evalMap(ctx context.Context, env *scope, n mapExpr) (value, error) {
+	m := &mapValue{}
+	for _, entry := range n.entries {
+		k, err := s.eval(ctx, env, entry.key)
+		if err != nil {
+			return value{}, err
+		}
+		if _, ok := m.lookup(k); ok {
+			return value{}, fmt.Errorf("duplicate map key %s", format(k, 0))
+		}
+		v, err := s.eval(ctx, env, entry.val)
+		if err != nil {
+			return value{}, err
+		}
+		m.entries = append(m.entries, mapEntry{
+			key: k,
+			val: v,
+		})
+	}
+	return value{
+		data: m,
 	}, nil
 }
 

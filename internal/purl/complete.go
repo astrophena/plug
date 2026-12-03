@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"go.astrophena.name/plug"
+	"go.astrophena.name/plug/plugimpl"
 )
 
 // known finds values or types without running expressions or forcing bindings.
@@ -50,6 +51,11 @@ func (s *session) known(env *scope, x expr, depth int) value {
 				typ: v.typ.Element,
 			}
 		}
+		if v.typ != nil && v.typ.Kind == plug.TypeExprMap {
+			return value{
+				typ: v.typ.Value,
+			}
+		}
 	case callExpr:
 		v := s.known(env, n.fn, depth+1)
 		if fn, ok := v.data.(*function); ok {
@@ -75,7 +81,7 @@ func (s *session) knownFields(v value) []plug.Field {
 	if t == nil || t.Kind != plug.TypeRecord {
 		return nil
 	}
-	return t.Constructors[0].Fields
+	return plugimpl.SubstituteFields(t.Constructors[0].Fields, plugimpl.TypeParamEnv(t, v.typ.TypeArgs))
 }
 
 func (s *session) knownSource(src string) value {

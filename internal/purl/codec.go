@@ -5,10 +5,13 @@
 package purl
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
+	"time"
 
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/plugimpl"
@@ -49,6 +52,8 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 			data: out,
 			typ:  &t,
 		}, nil
+	case plug.TypeExprMap:
+		return s.coerceMap(v, t)
 	case plug.TypeExprNamed:
 		return s.coerceNamed(v, t)
 	default:
@@ -56,12 +61,53 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 	}
 }
 
+func (s *session) coerceMap(v value, t plug.TypeExpr) (value, error) {
+	var rawEntries []mapEntry
+	switch x := v.data.(type) {
+	case *mapValue:
+		rawEntries = x.entries
+	case *record:
+		if x.ctor != "" {
+			return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
+		}
+		rawEntries = make([]mapEntry, len(x.fields))
+		for i, f := range x.fields {
+			rawEntries[i] = mapEntry{
+				key: value{data: f.name},
+				val: f.value,
+			}
+		}
+	default:
+		return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
+	}
+
+	out := &mapValue{entries: make([]mapEntry, 0, len(rawEntries))}
+	for _, entry := range rawEntries {
+		k, err := s.coerce(entry.key, *t.Key)
+		if err != nil {
+			return value{}, fmt.Errorf("map key: %w", err)
+		}
+		if _, dup := out.lookup(k); dup {
+			return value{}, fmt.Errorf("duplicate map key %s", format(k, 0))
+		}
+		val, err := s.coerce(entry.val, *t.Value)
+		if err != nil {
+			return value{}, fmt.Errorf("map value for %s: %w", format(k, 0), err)
+		}
+		out.entries = append(out.entries, mapEntry{key: k, val: val})
+	}
+	return value{
+		data: out,
+		typ:  &t,
+	}, nil
+}
+
 func (s *session) coerceNamed(v value, t plug.TypeExpr) (value, error) {
 	typ := s.types[t.Name]
 	if typ == nil {
 		return value{}, fmt.Errorf("unknown schema type %q", t.Name)
 	}
-	if v.typ != nil && v.typ.Kind == plug.TypeExprNamed && v.typ.Name != t.Name {
+	if v.typ != nil && v.typ.Kind == plug.TypeExprNamed && v.typ.String() != t.String() {
 		return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
 	}
 	if typ.Kind == plug.TypeNewtype {
@@ -76,21 +122,23 @@ func (s *session) coerceNamed(v value, t plug.TypeExpr) (value, error) {
 	if !ok {
 		return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
 	}
+	env := plugimpl.TypeParamEnv(typ, t.TypeArgs)
 	for _, ctor := range typ.Constructors {
 		if r.ctor != ctor.Name && !(r.ctor == "" && len(typ.Constructors) == 1) {
 			continue
 		}
+		fields := plugimpl.SubstituteFields(ctor.Fields, env)
 		out := &record{
 			ctor: ctor.Name,
 		}
 		for _, f := range r.fields {
-			if !slices.ContainsFunc(ctor.Fields, func(want plug.Field) bool {
+			if !slices.ContainsFunc(fields, func(want plug.Field) bool {
 				return f.name == want.Name
 			}) {
 				return value{}, fmt.Errorf("%s: unknown field %q", t.Name, f.name)
 			}
 		}
-		for _, f := range ctor.Fields {
+		for _, f := range fields {
 			x, found := r.lookup(f.Name)
 			if !found && !f.Type.Optional {
 				return value{}, fmt.Errorf("%s: missing field %q", t.Name, f.Name)
@@ -131,6 +179,19 @@ func coercePrimitive(v value, t plug.TypeExpr) (value, error) {
 		}
 	case "bytes":
 		if _, ok := v.data.([]byte); !ok {
+			return bad()
+		}
+	case "time":
+		switch x := v.data.(type) {
+		case time.Time:
+			v.data = x.UTC()
+		case string:
+			parsed, err := time.Parse(time.RFC3339Nano, x)
+			if err != nil {
+				return value{}, fmt.Errorf("invalid time %q: %w", x, err)
+			}
+			v.data = parsed.UTC()
+		default:
 			return bad()
 		}
 	case "f64":
@@ -214,6 +275,8 @@ func (s *session) codec(t plug.TypeExpr) plugimpl.Codec[value] {
 				}
 			},
 		}
+	case t.Kind == plug.TypeExprMap:
+		c = s.mapCodec(*t.Key, *t.Value)
 	case t.Kind == plug.TypeExprNamed:
 		typ := s.types[t.Name]
 		if typ.Kind == plug.TypeNewtype {
@@ -226,13 +289,14 @@ func (s *session) codec(t plug.TypeExpr) plugimpl.Codec[value] {
 			id    uint32
 			codec plugimpl.Codec[value]
 		}
+		env := plugimpl.TypeParamEnv(typ, t.TypeArgs)
 		byName := make(map[string]ctorCodec, len(typ.Constructors))
 		byID := make(map[uint32]ctorCodec, len(typ.Constructors))
 		for _, ctor := range typ.Constructors {
 			cc := ctorCodec{
 				name:  ctor.Name,
 				id:    ctor.ID,
-				codec: s.fieldsCodec(ctor.Fields),
+				codec: s.fieldsCodec(plugimpl.SubstituteFields(ctor.Fields, env)),
 			}
 			byName[ctor.Name] = cc
 			byID[ctor.ID] = cc
@@ -292,6 +356,92 @@ func (s *session) codec(t plug.TypeExpr) plugimpl.Codec[value] {
 	return c
 }
 
+func (s *session) mapCodec(keyType, valType plug.TypeExpr) plugimpl.Codec[value] {
+	valCodec := s.codec(valType)
+	keyName := keyType.Name
+	if keyType.Kind == plug.TypeExprNamed {
+		if typ := s.types[keyName]; typ != nil && typ.Kind == plug.TypeNewtype {
+			keyName = typ.Underlying
+		}
+	}
+	switch keyName {
+	case "i32":
+		return typedMapCodec(
+			plugimpl.I32Codec, valCodec,
+			func(v value) int32 { return int32(v.data.(*big.Int).Int64()) },
+			func(k int32) value { return integer(int64(k)) },
+			keyType,
+		)
+	case "i64":
+		return typedMapCodec(
+			plugimpl.I64Codec, valCodec,
+			func(v value) int64 { return v.data.(*big.Int).Int64() },
+			func(k int64) value { return integer(k) },
+			keyType,
+		)
+	case "u32":
+		return typedMapCodec(
+			plugimpl.U32Codec, valCodec,
+			func(v value) uint32 { return uint32(v.data.(*big.Int).Uint64()) },
+			func(k uint32) value { return integer(int64(k)) },
+			keyType,
+		)
+	case "u64":
+		return typedMapCodec(
+			plugimpl.U64Codec, valCodec,
+			func(v value) uint64 { return v.data.(*big.Int).Uint64() },
+			func(k uint64) value { return value{data: new(big.Int).SetUint64(k)} },
+			keyType,
+		)
+	default:
+		return typedMapCodec(
+			plugimpl.StringCodec, valCodec,
+			func(v value) string { return v.data.(string) },
+			func(k string) value { return value{data: k} },
+			keyType,
+		)
+	}
+}
+
+func typedMapCodec[K cmp.Ordered](
+	keyCodec plugimpl.Codec[K],
+	valCodec plugimpl.Codec[value],
+	toKey func(value) K,
+	fromKey func(K) value,
+	keyType plug.TypeExpr,
+) plugimpl.Codec[value] {
+	mc := plugimpl.MapCodec(keyCodec, valCodec)
+	return plugimpl.Codec[value]{
+		Encode: func(e *plugimpl.Encoder, v value) {
+			mv := v.data.(*mapValue)
+			m := make(map[K]value, len(mv.entries))
+			for _, entry := range mv.entries {
+				m[toKey(entry.key)] = entry.val
+			}
+			mc.Encode(e, m)
+		},
+		Decode: func(d *plugimpl.Decoder) value {
+			m := mc.Decode(d)
+			if d.Err() != nil {
+				return value{}
+			}
+			if !plugimpl.Reserve[mapValue](d, 1) || !plugimpl.Reserve[mapEntry](d, len(m)) {
+				return value{}
+			}
+			mv := &mapValue{entries: make([]mapEntry, 0, len(m))}
+			for _, k := range slices.Sorted(maps.Keys(m)) {
+				kv := fromKey(k)
+				kv.typ = &keyType
+				mv.entries = append(mv.entries, mapEntry{
+					key: kv,
+					val: m[k],
+				})
+			}
+			return value{data: mv}
+		},
+	}
+}
+
 func scalarCodec(name string) plugimpl.Codec[value] {
 	return plugimpl.Codec[value]{
 		Encode: func(e *plugimpl.Encoder, v value) {
@@ -303,6 +453,8 @@ func scalarCodec(name string) plugimpl.Codec[value] {
 				e.String(v.data.(string))
 			case "bytes":
 				e.Bytes(v.data.([]byte))
+			case "time":
+				e.Time(v.data.(time.Time))
 			case "f64":
 				e.F64(v.data.(float64))
 			case "i32":
@@ -326,6 +478,10 @@ func scalarCodec(name string) plugimpl.Codec[value] {
 				if !plugimpl.Reserve[[]byte](d, 1) {
 					return v
 				}
+			case "time":
+				if !plugimpl.Reserve[time.Time](d, 1) {
+					return v
+				}
 			case "f64":
 				if !plugimpl.Reserve[float64](d, 1) {
 					return v
@@ -343,6 +499,8 @@ func scalarCodec(name string) plugimpl.Codec[value] {
 				v.data = d.String()
 			case "bytes":
 				v.data = d.Bytes()
+			case "time":
+				v.data = d.Time()
 			case "f64":
 				v.data = d.F64()
 			case "i32":

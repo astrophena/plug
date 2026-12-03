@@ -455,7 +455,11 @@ func (s *session) help(name string) (string, error) {
 		return methodHelp(method), nil
 	}
 	if typ := s.types[name]; typ != nil {
-		fmt.Fprintf(&b, "%s\n\n%s\n", typ.Name, typ.Documentation)
+		typeTitle := typ.Name
+		if len(typ.TypeParams) > 0 {
+			typeTitle += "<" + strings.Join(typ.TypeParams, ", ") + ">"
+		}
+		fmt.Fprintf(&b, "%s\n\n%s\n", typeTitle, typ.Documentation)
 		if typ.Underlying != "" {
 			fmt.Fprintf(&b, "\n    type %s = %s\n", typ.Name, typ.Underlying)
 		}
@@ -464,7 +468,7 @@ func (s *session) help(name string) (string, error) {
 			for _, f := range ctor.Fields {
 				fmt.Fprintf(&b, "      %s: %s\n", f.Name, f.Type)
 			}
-			fmt.Fprintf(&b, "    = %s\n\n%s\n", typ.Name, ctor.Documentation)
+			fmt.Fprintf(&b, "    = %s\n\n%s\n", typeTitle, ctor.Documentation)
 		}
 		return b.String(), nil
 	}

@@ -49,7 +49,7 @@ var Script = lexers.Register(chroma.MustNewLexer(
 					Type:    chroma.NameAttribute,
 				},
 				{
-					Pattern: chroma.Words(`(?<!\.)\b`, `\b`, "map", "filter", "take", "count", "sortBy", "keys", "parseJSON", "toJSON", "bytes", "text", "find", "any", "all", "contains", "startsWith", "endsWith", "uniqueBy", "groupBy", "sum", "age", "assert"),
+					Pattern: chroma.Words(`(?<!\.)\b`, `\b`, "map", "filter", "take", "count", "sortBy", "keys", "parseJSON", "toJSON", "bytes", "text", "time", "now", "find", "any", "all", "contains", "startsWith", "endsWith", "uniqueBy", "groupBy", "sum", "age", "assert"),
 					Type:    chroma.NameBuiltin,
 				},
 				{

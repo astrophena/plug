@@ -62,15 +62,17 @@ func initBuiltins() map[string]*function {
 	}
 
 	add("sum", []string{"items"}, "Sum numbers; empty lists yield 0.", builtinSum)
-	add("age", []string{"timestamp"}, "Whole seconds since an RFC 3339 timestamp; future is negative.", builtinAge)
+	add("age", []string{"timestamp"}, "Whole seconds since a time or RFC 3339 timestamp; future is negative.", builtinAge)
 	add("assert", []string{"condition", "message"}, "Return nil on true; otherwise fail with message.", builtinAssert)
 	add("take", []string{"items", "n"}, "First n items.", builtinTake)
-	add("count", []string{"items"}, "Count items, fields, bytes, or Unicode characters.", builtinCount)
-	add("keys", []string{"record"}, "List record field names.", builtinKeys)
+	add("count", []string{"items"}, "Count items, entries, fields, bytes, or Unicode characters.", builtinCount)
+	add("keys", []string{"value"}, "List record field names or map keys.", builtinKeys)
 	add("parseJSON", []string{"text"}, "Parse JSON without losing integer precision.", builtinParseJSON)
 	add("toJSON", []string{"value"}, "Encode a value as JSON.", builtinToJSON)
 	add("bytes", []string{"text"}, "Encode a string as UTF-8 bytes.", builtinBytes)
 	add("text", []string{"bytes"}, "Decode UTF-8 bytes into a string.", builtinText)
+	add("time", []string{"text"}, "Parse an RFC 3339 timestamp.", builtinTime)
+	add("now", nil, "Current UTC time.", builtinNow)
 	return funcs
 }
 
@@ -133,13 +135,18 @@ func builtinSum(ctx context.Context, args []value) (value, error) {
 }
 
 func builtinAge(_ context.Context, args []value) (value, error) {
-	text, ok := args[0].data.(string)
-	if !ok {
-		return value{}, fmt.Errorf("age: expected an RFC 3339 timestamp string")
-	}
-	t, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		return value{}, fmt.Errorf("age: %w", err)
+	var t time.Time
+	switch x := args[0].data.(type) {
+	case time.Time:
+		t = x
+	case string:
+		parsed, err := time.Parse(time.RFC3339Nano, x)
+		if err != nil {
+			return value{}, fmt.Errorf("age: %w", err)
+		}
+		t = parsed
+	default:
+		return value{}, fmt.Errorf("age: expected a time or RFC 3339 timestamp string")
 	}
 	now := time.Now()
 	seconds := now.Unix() - t.Unix()
@@ -188,26 +195,36 @@ func builtinCount(_ context.Context, args []value) (value, error) {
 		return integer(int64(len(x))), nil
 	case string:
 		return integer(int64(utf8.RuneCountInString(x))), nil
+	case *mapValue:
+		return integer(int64(len(x.entries))), nil
 	case *record:
 		return integer(int64(len(x.fields))), nil
 	}
-	return value{}, fmt.Errorf("count: expected a list, record, string, or bytes")
+	return value{}, fmt.Errorf("count: expected a list, map, record, string, or bytes")
 }
 
 func builtinKeys(_ context.Context, args []value) (value, error) {
-	r, ok := args[0].data.(*record)
-	if !ok {
-		return value{}, fmt.Errorf("keys: expected a record")
+	switch x := args[0].data.(type) {
+	case *record:
+		out := make([]value, 0, len(x.fields))
+		for _, f := range x.fields {
+			out = append(out, value{
+				data: f.name,
+			})
+		}
+		return value{
+			data: out,
+		}, nil
+	case *mapValue:
+		out := make([]value, 0, len(x.entries))
+		for _, e := range x.entries {
+			out = append(out, e.key)
+		}
+		return value{
+			data: out,
+		}, nil
 	}
-	out := make([]value, 0, len(r.fields))
-	for _, f := range r.fields {
-		out = append(out, value{
-			data: f.name,
-		})
-	}
-	return value{
-		data: out,
-	}, nil
+	return value{}, fmt.Errorf("keys: expected a record or map")
 }
 
 func builtinParseJSON(_ context.Context, args []value) (value, error) {
@@ -250,6 +267,26 @@ func builtinText(_ context.Context, args []value) (value, error) {
 	}
 	return value{
 		data: string(b),
+	}, nil
+}
+
+func builtinTime(_ context.Context, args []value) (value, error) {
+	text, ok := args[0].data.(string)
+	if !ok {
+		return value{}, fmt.Errorf("time: expected an RFC 3339 timestamp string")
+	}
+	t, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return value{}, fmt.Errorf("time: %w", err)
+	}
+	return value{
+		data: t.UTC(),
+	}, nil
+}
+
+func builtinNow(_ context.Context, _ []value) (value, error) {
+	return value{
+		data: time.Now().UTC(),
 	}, nil
 }
 
@@ -435,6 +472,10 @@ func groupList(ctx context.Context, name string, xs []value, fn *function) (valu
 
 type numKey string
 type bytesKey string
+type timeKey struct {
+	sec  int64
+	nsec int32
+}
 
 // groupKey shares numeric equality across scalar keys. Composites keep the scan.
 func groupKey(v value) (any, bool) {
@@ -443,6 +484,8 @@ func groupKey(v value) (any, bool) {
 		return v.data, true
 	case []byte:
 		return bytesKey(x), true
+	case time.Time:
+		return timeKey{sec: x.Unix(), nsec: int32(x.Nanosecond())}, true
 	case *big.Int:
 		if x.IsInt64() {
 			return x.Int64(), true
@@ -551,6 +594,8 @@ func writeJSON(enc *jsontext.Encoder, v value, depth int) error {
 		return enc.WriteToken(jsontext.String(x))
 	case []byte:
 		return enc.WriteToken(jsontext.String(base64.StdEncoding.EncodeToString(x)))
+	case time.Time:
+		return enc.WriteToken(jsontext.String(x.UTC().Format(time.RFC3339Nano)))
 	case *big.Int:
 		return enc.WriteValue(jsontext.Value(x.String()))
 	case float64:
@@ -568,6 +613,28 @@ func writeJSON(enc *jsontext.Encoder, v value, depth int) error {
 			}
 		}
 		return enc.WriteToken(jsontext.EndArray)
+	case *mapValue:
+		if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+			return err
+		}
+		for _, entry := range x.entries {
+			var keyStr string
+			switch k := entry.key.data.(type) {
+			case string:
+				keyStr = k
+			case *big.Int:
+				keyStr = k.String()
+			default:
+				return fmt.Errorf("cannot encode map key of type %s as JSON", typeName(entry.key))
+			}
+			if err := enc.WriteToken(jsontext.String(keyStr)); err != nil {
+				return err
+			}
+			if err := writeJSON(enc, entry.val, depth+1); err != nil {
+				return err
+			}
+		}
+		return enc.WriteToken(jsontext.EndObject)
 	case *record:
 		if err := enc.WriteToken(jsontext.BeginObject); err != nil {
 			return err

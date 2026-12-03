@@ -22,25 +22,27 @@ PlugScript guide: https://github.com/astrophena/plug/blob/master/docs/purl.md
 
 Builtins:
   FUNCTION                    DESCRIPTION
-  age(timestamp)              Whole seconds since an RFC 3339 timestamp; future is negative.
+  age(timestamp)              Whole seconds since a time or RFC 3339 timestamp; future is negative.
   all(items, fn)              Whether all items match; stop on false.
   any(items, fn)              Whether any item matches; stop on true.
   assert(condition, message)  Return nil on true; otherwise fail with message.
   bytes(text)                 Encode a string as UTF-8 bytes.
   contains(text, part)        Case-sensitive substring match.
-  count(items)                Count items, fields, bytes, or Unicode characters.
+  count(items)                Count items, entries, fields, bytes, or Unicode characters.
   endsWith(text, part)        Case-sensitive suffix match.
   filter(items, fn)           Keep items whose predicate is true.
   find(items, fn)             First match, or nil; stop at the first match.
   groupBy(items, fn)          Group equal keys into {key, items} records in first-seen order.
-  keys(record)                List record field names.
+  keys(value)                 List record field names or map keys.
   map(items, fn)              Apply fn to each item.
+  now()                       Current UTC time.
   parseJSON(text)             Parse JSON without losing integer precision.
   sortBy(items, fn)           Stable-sort items by their computed keys.
   startsWith(text, part)      Case-sensitive prefix match.
   sum(items)                  Sum numbers; empty lists yield 0.
   take(items, n)              First n items.
   text(bytes)                 Decode UTF-8 bytes into a string.
+  time(text)                  Parse an RFC 3339 timestamp.
   toJSON(value)               Encode a value as JSON.
   uniqueBy(items, fn)         Keep the first item for each equal key.
 
@@ -52,7 +54,7 @@ Methods:
 -- age --
     age(timestamp)
 
-Whole seconds since an RFC 3339 timestamp; future is negative.
+Whole seconds since a time or RFC 3339 timestamp; future is negative.
 
 -- assert --
     assert(condition, message)

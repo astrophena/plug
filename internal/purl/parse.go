@@ -108,6 +108,15 @@ type recordExpr struct {
 	fields []arg
 }
 
+type mapEntryExpr struct {
+	key expr
+	val expr
+}
+
+type mapExpr struct {
+	entries []mapEntryExpr
+}
+
 type lambdaExpr struct {
 	params []string
 	body   expr
@@ -448,17 +457,33 @@ func (p *parser) primary() (expr, error) {
 			items: items,
 		}
 	case t.text == "{":
-		args, err := p.args("}", true)
+		p.newlines()
+		if p.accept("}") {
+			x.node = recordExpr{}
+			break
+		}
+		// Ident followed by ':' parses as a record; other keys (strings, integers) parse as a map.
+		if p.peek().kind == scanner.Ident && p.i+1 < len(p.tokens) && p.tokens[p.i+1].text == ":" {
+			args, err := p.args("}", true)
+			if err != nil {
+				return expr{}, err
+			}
+			for _, arg := range args {
+				if arg.name == "" {
+					return expr{}, p.error(t, "record fields must be named")
+				}
+			}
+			x.node = recordExpr{
+				fields: args,
+			}
+			break
+		}
+		entries, err := p.mapEntries()
 		if err != nil {
 			return expr{}, err
 		}
-		for _, arg := range args {
-			if arg.name == "" {
-				return expr{}, p.error(t, "record fields must be named")
-			}
-		}
-		x.node = recordExpr{
-			fields: args,
+		x.node = mapExpr{
+			entries: entries,
 		}
 	default:
 		return expr{}, p.error(t, "expected an expression")
@@ -492,4 +517,35 @@ func (p *parser) args(end string, named bool) ([]arg, error) {
 		p.newlines()
 	}
 	return args, nil
+}
+
+func (p *parser) mapEntries() ([]mapEntryExpr, error) {
+	var entries []mapEntryExpr
+	p.newlines()
+	for !p.accept("}") {
+		key, err := p.expr(0)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.expect(":"); err != nil {
+			return nil, err
+		}
+		val, err := p.expr(0)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, mapEntryExpr{
+			key: key,
+			val: val,
+		})
+		p.newlines()
+		if p.accept("}") {
+			break
+		}
+		if err := p.expect(","); err != nil {
+			return nil, err
+		}
+		p.newlines()
+	}
+	return entries, nil
 }

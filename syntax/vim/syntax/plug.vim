@@ -8,12 +8,12 @@ endif
 syntax match plugConstructor /^\s*\zs[A-Za-z_][A-Za-z0-9_]*\ze\%([[:space:]]\|$\)/
 syntax match plugMethod /\<[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*\>/
 syntax match plugType /\<[A-Z][A-Za-z0-9_]*\>/
-syntax match plugOperator /->\|[=?:<>]/
-syntax match plugTerminator /;/
+syntax match plugOperator /->\|::\|[=?:<>*]/
+syntax match plugTerminator /[;,{}]/
 syntax match plugNumber /\<\d\+\>/
 syntax region plugString start=+"+ skip=+\\"+ end=+"+
-syntax keyword plugKeyword category http httpStatus package permission public requires throws type version
-syntax keyword plugPrimitive bool bytes f64 i32 i64 raw string u32 u64 void
+syntax keyword plugKeyword category http httpStatus package permission public requires throws type use version
+syntax keyword plugPrimitive bool bytes f64 i32 i64 list map raw string time u32 u64 void
 syntax region plugComment start=+//+ end=+$+ contains=@Spell
 
 highlight default link plugComment Comment

@@ -11,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.astrophena.name/base/testutil"
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/example/greeter"
+	"go.astrophena.name/plug/internal/schema"
 	"go.astrophena.name/plug/plugimpl"
 )
 
@@ -65,6 +67,12 @@ func TestCodecs(t *testing.T) {
 				data: 1.5,
 			},
 			[]byte{0, 0, 0, 0, 0, 0, 0xf8, 0x3f},
+		},
+		"time": {
+			value{
+				data: time.Unix(0, 0).UTC(),
+			},
+			[]byte{0, 0},
 		},
 		"void": {},
 	}
@@ -218,5 +226,89 @@ func TestRawMethodsAreRejected(t *testing.T) {
 	_, err := evaluate(t, s, metadata.Methods[0].Name+"(id: 1)")
 	if err == nil || !strings.Contains(err.Error(), "raw streams are not supported") {
 		t.Fatal(err)
+	}
+}
+
+func TestTimeMapAndGenerics(t *testing.T) {
+	parsed, err := schema.Parse("test.plug", []byte(`
+package test version 1
+
+type Cursor = string
+
+page
+  items: list<T>
+  next: Cursor?
+= Page<T>
+
+item
+  at: time
+  labels: map<string, i32>
+  byID: map<i64, string>
+= Item
+
+test.echo
+  p: Page<Item>
+-> Page<Item>
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := schema.RuntimeSchema(parsed)
+	s := newSession(nil, &sc)
+
+	v, err := evaluate(t, s, `time("2026-01-02T03:04:05Z")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.AssertEqual(t, format(v, 0), `time("2026-01-02T03:04:05Z")`)
+
+	before := time.Now().UTC()
+	nowVal, err := evaluate(t, s, `now()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now().UTC()
+	gotNow, ok := nowVal.data.(time.Time)
+	if !ok || gotNow.Location() != time.UTC || gotNow.Before(before) || gotNow.After(after) {
+		t.Fatalf("now() = %v, want UTC time in [%v, %v]", nowVal.data, before, after)
+	}
+
+	if _, err := evaluate(t, s, `age(now())`); err != nil {
+		t.Fatal(err)
+	}
+
+	for expr, want := range map[string]string{
+		`{"a": 1, "b": 2}["b"]`:   `2`,
+		`count({"a": 1, "b": 2})`: `2`,
+		`keys({"a": 1, "b": 2})`:  `["a", "b"]`,
+		`toJSON({1: "one"})`:      `"{\"1\":\"one\"}"`,
+	} {
+		got, err := evaluate(t, s, expr)
+		if err != nil {
+			t.Fatalf("%s: %v", expr, err)
+		}
+		testutil.AssertEqual(t, format(got, 0), want)
+	}
+
+	exprVal, err := evaluate(t, s, `page(items: [item(at: "2026-01-02T03:04:05Z", labels: {a: 1, b: 2}, byID: {10: "ten"})], next: "c1")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respType := sc.Methods[0].Response
+	coerced, err := s.coerce(exprVal, respType)
+	if err != nil {
+		t.Fatalf("coerce Page<Item>: %v", err)
+	}
+	c := s.codec(respType)
+	wire, err := plugimpl.Encode(c, coerced, 100)
+	if err != nil {
+		t.Fatalf("encode Page<Item>: %v", err)
+	}
+	decoded, err := plugimpl.Decode(c, wire, 100, 0)
+	if err != nil {
+		t.Fatalf("decode Page<Item>: %v", err)
+	}
+	if !equal(decoded, coerced) {
+		t.Fatalf("decoded = %s, want %s", format(decoded, 0), format(coerced, 0))
 	}
 }

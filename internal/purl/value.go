@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/big"
 	"strings"
+	"time"
 
 	"go.astrophena.name/plug"
 )
@@ -29,6 +30,24 @@ type field struct {
 type record struct {
 	ctor   string
 	fields []field
+}
+
+type mapEntry struct {
+	key value
+	val value
+}
+
+type mapValue struct {
+	entries []mapEntry
+}
+
+func (m *mapValue) lookup(key value) (value, bool) {
+	for _, e := range m.entries {
+		if equal(e.key, key) {
+			return e.val, true
+		}
+	}
+	return value{}, false
 }
 
 func (r *record) lookup(name string) (value, bool) {
@@ -59,12 +78,16 @@ func typeName(v value) string {
 		return "string"
 	case []byte:
 		return "bytes"
+	case time.Time:
+		return "time"
 	case *big.Int:
 		return "integer"
 	case float64:
 		return "f64"
 	case []value:
 		return "list"
+	case *mapValue:
+		return "map"
 	case *record:
 		return "record"
 	case *function:
@@ -121,6 +144,11 @@ func compare(a, b value) (int, error) {
 			return strings.Compare(x, y), nil
 		}
 	}
+	if x, ok := a.data.(time.Time); ok {
+		if y, ok := b.data.(time.Time); ok {
+			return x.Compare(y), nil
+		}
+	}
 	return 0, fmt.Errorf("cannot compare %s and %s", typeName(a), typeName(b))
 }
 
@@ -137,6 +165,9 @@ func equal(a, b value) bool {
 	case []byte:
 		y, ok := b.data.([]byte)
 		return ok && bytes.Equal(x, y)
+	case time.Time:
+		y, ok := b.data.(time.Time)
+		return ok && x.Equal(y)
 	case *big.Int, float64:
 		cmp, err := compare(a, b)
 		return err == nil && cmp == 0
@@ -147,6 +178,18 @@ func equal(a, b value) bool {
 		}
 		for i := range x {
 			if !equal(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case *mapValue:
+		y, ok := b.data.(*mapValue)
+		if !ok || len(x.entries) != len(y.entries) {
+			return false
+		}
+		for _, e := range x.entries {
+			v, ok := y.lookup(e.key)
+			if !ok || !equal(e.val, v) {
 				return false
 			}
 		}

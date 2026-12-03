@@ -39,14 +39,14 @@ var Lexer = lexers.Register(chroma.MustNewLexer(
 				{
 					Pattern: chroma.Words(`\b`, `\b`,
 						"category", "http", "httpStatus", "package", "permission", "public",
-						"requires", "throws", "type", "version",
+						"requires", "throws", "type", "use", "version",
 					),
 					Type: chroma.Keyword,
 				},
 				{
 					Pattern: chroma.Words(`\b`, `\b`,
-						"bool", "bytes", "f64", "i32", "i64", "list", "raw", "string",
-						"u32", "u64", "void",
+						"bool", "bytes", "f64", "i32", "i64", "list", "map", "raw", "string",
+						"time", "u32", "u64", "void",
 					),
 					Type: chroma.KeywordType,
 				},
@@ -75,11 +75,11 @@ var Lexer = lexers.Register(chroma.MustNewLexer(
 					Type:    chroma.NumberInteger,
 				},
 				{
-					Pattern: `->|[=?:<>]`,
+					Pattern: `->|::|[=?:<>*]`,
 					Type:    chroma.Operator,
 				},
 				{
-					Pattern: `;`,
+					Pattern: `[;,{}]`,
 					Type:    chroma.Punctuation,
 				},
 				{

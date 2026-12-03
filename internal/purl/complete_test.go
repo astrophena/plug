@@ -100,7 +100,7 @@ func TestHelpHighlighting(t *testing.T) {
 			if command != ":vars" && !strings.Contains(colored, "\x1b[") {
 				t.Fatal("help has no highlighting")
 			}
-			if command == ":help" && !strings.Contains(colored, "Whole seconds since an RFC 3339 timestamp; future is negative.\n") {
+			if command == ":help" && !strings.Contains(colored, "Whole seconds since a time or RFC 3339 timestamp; future is negative.\n") {
 				t.Fatal("builtin descriptions are colored")
 			}
 			if command == ":help greeter.getUser" {

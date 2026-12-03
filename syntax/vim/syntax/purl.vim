@@ -16,7 +16,7 @@ syntax match purlNumber /\<0[bB][01_]\+\|\<0[oO][0-7_]\+/
 syntax region purlString start=+"+ skip=+\\.+ end=+"+ oneline
 syntax keyword purlKeyword let
 syntax keyword purlConstant true false nil null
-syntax match purlBuiltin /\.\@<!\<\%(map\|filter\|take\|count\|sortBy\|keys\|parseJSON\|toJSON\|bytes\|text\|find\|any\|all\|contains\|startsWith\|endsWith\|uniqueBy\|groupBy\|sum\|age\|assert\)\>\%(\s*:\)\@!/
+syntax match purlBuiltin /\.\@<!\<\%(map\|filter\|take\|count\|sortBy\|keys\|parseJSON\|toJSON\|bytes\|text\|time\|now\|find\|any\|all\|contains\|startsWith\|endsWith\|uniqueBy\|groupBy\|sum\|age\|assert\)\>\%(\s*:\)\@!/
 syntax match purlComment +//.*$+ contains=@Spell
 syntax region purlComment start=+/\*+ end=+\*/+ contains=@Spell
 syntax sync minlines=50

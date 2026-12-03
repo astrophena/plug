@@ -241,6 +241,11 @@ func (f *formatter) value(v value, depth int) {
 		}
 	case []byte:
 		f.write("bytes(" + strconv.QuoteToGraphic(string(x)) + ")")
+	case time.Time:
+		f.write("time(" + strconv.Quote(x.UTC().Format(time.RFC3339Nano)) + ")")
+		if !f.now.IsZero() {
+			f.write(" (" + humanfmt.RelativeTime(x, f.now) + ")")
+		}
 	case *big.Int:
 		f.write(x.String())
 	case float64:
@@ -263,6 +268,24 @@ func (f *formatter) value(v value, depth int) {
 			f.value(x, depth+1)
 		}
 		f.write("]")
+	case *mapValue:
+		f.write("{")
+		for i, entry := range x.entries {
+			if f.truncated {
+				break
+			}
+			if i > 0 {
+				f.write(",")
+			}
+			f.write("\n" + strings.Repeat("  ", depth+1))
+			f.value(entry.key, depth+1)
+			f.write(": ")
+			f.value(entry.val, depth+1)
+		}
+		if len(x.entries) > 0 {
+			f.write("\n" + strings.Repeat("  ", depth))
+		}
+		f.write("}")
 	case *record:
 		close := "}"
 		if x.ctor != "" {
