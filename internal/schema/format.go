@@ -54,12 +54,12 @@ func (v *view) format() string {
 		if dt, ok := v.declaredTypes[name]; ok {
 			buf.WriteByte('\n')
 			writeDoc(&buf, "", dt.documentation)
-			fmt.Fprintf(&buf, "type %s\n", dt.name)
+			fmt.Fprintf(&buf, "type %s%s\n", dt.name, formatTypeParams(dt.typeParams, ", "))
 		}
 		for _, c := range v.groups[name] {
 			buf.WriteByte('\n')
 			writeDoc(&buf, "", c.documentation)
-			tail := "= " + c.result
+			tail := "= " + c.result + formatTypeParams(c.typeParams, ", ")
 			if c.httpStatus != 0 {
 				tail += fmt.Sprintf(" httpStatus %d", c.httpStatus)
 			}

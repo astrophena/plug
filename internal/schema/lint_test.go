@@ -66,6 +66,32 @@ x.ping -> void
 				`permission "item.read" is missing a documentation comment`,
 			},
 		},
+		"library without methods": {
+			src: `
+// Shared types.
+package common
+
+// Cursor continues a listing.
+type Cursor = string
+
+// Page holds a page of items.
+page
+  // Items in this page.
+  items: list<T>
+  // Continuation cursor.
+  next: Cursor?
+= Page<T>
+
+// APIError is an application error.
+type APIError
+
+// Resource was not found.
+notFound
+  // Missing resource name.
+  id: string
+= APIError httpStatus 404
+`,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

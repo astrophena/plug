@@ -72,6 +72,14 @@ func CheckCompatibility(older, newer *Schema) error {
 		if old.result != cur.result {
 			changes = append(changes, fmt.Sprintf("changed constructor %s result from %s to %s", old.name, old.result, cur.result))
 		}
+		if !slices.Equal(old.typeParams, cur.typeParams) {
+			changes = append(changes, fmt.Sprintf(
+				"changed constructor %s type parameters from %s to %s",
+				old.name,
+				formatTypeParams(old.typeParams, ", "),
+				formatTypeParams(cur.typeParams, ", "),
+			))
+		}
 		changes = append(changes, incompatibleFields("constructor "+old.name, old.fields, cur.fields)...)
 		if old.httpStatus != cur.httpStatus {
 			changes = append(changes, fmt.Sprintf("changed constructor %s HTTP status from %d to %d", old.name, old.httpStatus, cur.httpStatus))

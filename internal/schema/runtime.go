@@ -5,6 +5,8 @@
 package schema
 
 import (
+	"slices"
+
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/plugimpl"
 )
@@ -60,9 +62,10 @@ func RuntimeSchema(s *Schema) plug.Schema {
 			kind = plug.TypeSum
 		}
 		typ := plug.Type{
-			Name:  name,
-			Kind:  kind,
-			Error: errorTypes[name],
+			Name:       name,
+			TypeParams: slices.Clone(constructors[0].typeParams),
+			Kind:       kind,
+			Error:      errorTypes[name],
 		}
 		if len(constructors) == 1 {
 			typ.Documentation = constructors[0].documentation
@@ -70,12 +73,13 @@ func RuntimeSchema(s *Schema) plug.Schema {
 		if dt := v.declaredTypes[name]; dt.documentation != "" {
 			typ.Documentation = dt.documentation
 		}
+		params := paramSet(constructors[0].typeParams)
 		for _, c := range constructors {
 			typ.Constructors = append(typ.Constructors, plug.Constructor{
 				Name:          c.name,
 				Documentation: c.documentation,
 				ID:            c.id,
-				Fields:        runtimeFields(c.fields),
+				Fields:        runtimeFields(c.fields, params),
 				HTTPStatus:    c.httpStatus,
 			})
 		}
@@ -87,8 +91,8 @@ func RuntimeSchema(s *Schema) plug.Schema {
 			Name:          m.name,
 			Documentation: m.documentation,
 			ID:            m.id,
-			Fields:        runtimeFields(m.fields),
-			Response:      runtimeTypeExpr(m.response),
+			Fields:        runtimeFields(m.fields, nil),
+			Response:      runtimeTypeExpr(m.response, nil),
 			Public:        m.public,
 			Permission:    m.permission,
 		}
@@ -106,7 +110,7 @@ func RuntimeSchema(s *Schema) plug.Schema {
 	return out
 }
 
-func runtimeFields(fields []field) []plug.Field {
+func runtimeFields(fields []field, params map[string]bool) []plug.Field {
 	if len(fields) == 0 {
 		return nil
 	}
@@ -115,18 +119,35 @@ func runtimeFields(fields []field) []plug.Field {
 		out = append(out, plug.Field{
 			Name:          f.name,
 			Documentation: f.documentation,
-			Type:          runtimeTypeExpr(f.typ),
+			Type:          runtimeTypeExpr(f.typ, params),
 		})
 	}
 	return out
 }
 
-func runtimeTypeExpr(ref typeRef) plug.TypeExpr {
+func runtimeTypeExpr(ref typeRef, params map[string]bool) plug.TypeExpr {
 	if ref.element != nil {
-		elem := runtimeTypeExpr(*ref.element)
+		elem := runtimeTypeExpr(*ref.element, params)
 		return plug.TypeExpr{
 			Kind:     plug.TypeExprList,
 			Element:  &elem,
+			Optional: ref.optional,
+		}
+	}
+	if ref.key != nil && ref.value != nil {
+		key := runtimeTypeExpr(*ref.key, params)
+		val := runtimeTypeExpr(*ref.value, params)
+		return plug.TypeExpr{
+			Kind:     plug.TypeExprMap,
+			Key:      &key,
+			Value:    &val,
+			Optional: ref.optional,
+		}
+	}
+	if params[ref.name] {
+		return plug.TypeExpr{
+			Kind:     plug.TypeExprTypeParam,
+			Name:     ref.name,
 			Optional: ref.optional,
 		}
 	}
@@ -134,9 +155,17 @@ func runtimeTypeExpr(ref typeRef) plug.TypeExpr {
 	if isPrimitive(ref.name) {
 		kind = plug.TypeExprPrimitive
 	}
+	var args []plug.TypeExpr
+	if len(ref.args) > 0 {
+		args = make([]plug.TypeExpr, len(ref.args))
+		for i, arg := range ref.args {
+			args[i] = runtimeTypeExpr(arg, params)
+		}
+	}
 	return plug.TypeExpr{
 		Kind:     kind,
 		Name:     ref.name,
+		TypeArgs: args,
 		Optional: ref.optional,
 	}
 }

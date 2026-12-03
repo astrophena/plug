@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -67,6 +68,7 @@ func FamilyFingerprint(packageName string, major uint16) [32]byte {
 // Type describes a named schema type.
 type Type struct {
 	Name          string
+	TypeParams    []string
 	Documentation string
 	Kind          TypeKind
 	// Underlying names the primitive used by a newtype.
@@ -96,6 +98,8 @@ const (
 	TypeExprPrimitive TypeExprKind = iota + 1
 	TypeExprNamed
 	TypeExprList
+	TypeExprMap
+	TypeExprTypeParam
 )
 
 func (k TypeExprKind) String() string {
@@ -106,6 +110,10 @@ func (k TypeExprKind) String() string {
 		return "named"
 	case TypeExprList:
 		return "list"
+	case TypeExprMap:
+		return "map"
+	case TypeExprTypeParam:
+		return "type_param"
 	default:
 		return fmt.Sprintf("kind(%d)", uint8(k))
 	}
@@ -116,17 +124,30 @@ type TypeExpr struct {
 	Kind     TypeExprKind
 	Name     string
 	Element  *TypeExpr
+	Key      *TypeExpr
+	Value    *TypeExpr
+	TypeArgs []TypeExpr
 	Optional bool
 }
 
 // PrimitiveType returns a primitive [TypeExpr].
 func PrimitiveType(name string) TypeExpr { return TypeExpr{Kind: TypeExprPrimitive, Name: name} }
 
-// NamedType returns a named [TypeExpr].
-func NamedType(name string) TypeExpr { return TypeExpr{Kind: TypeExprNamed, Name: name} }
+// NamedType returns a named [TypeExpr], optionally parameterized by args.
+func NamedType(name string, args ...TypeExpr) TypeExpr {
+	return TypeExpr{Kind: TypeExprNamed, Name: name, TypeArgs: args}
+}
 
 // ListType returns a list [TypeExpr] with the given element type.
 func ListType(element TypeExpr) TypeExpr { return TypeExpr{Kind: TypeExprList, Element: &element} }
+
+// MapType returns a map [TypeExpr] with the given key and value types.
+func MapType(key, value TypeExpr) TypeExpr {
+	return TypeExpr{Kind: TypeExprMap, Key: &key, Value: &value}
+}
+
+// TypeParamType returns a type-parameter [TypeExpr].
+func TypeParamType(name string) TypeExpr { return TypeExpr{Kind: TypeExprTypeParam, Name: name} }
 
 // OptionalType returns the optional form of expr.
 func OptionalType(expr TypeExpr) TypeExpr {
@@ -143,6 +164,24 @@ func (t TypeExpr) String() string {
 			base = "list<" + t.Element.String() + ">"
 		} else {
 			base = "list<>"
+		}
+	case TypeExprMap:
+		var k, v string
+		if t.Key != nil {
+			k = t.Key.String()
+		}
+		if t.Value != nil {
+			v = t.Value.String()
+		}
+		base = "map<" + k + ", " + v + ">"
+	case TypeExprNamed:
+		base = t.Name
+		if len(t.TypeArgs) > 0 {
+			args := make([]string, len(t.TypeArgs))
+			for i, arg := range t.TypeArgs {
+				args[i] = arg.String()
+			}
+			base += "<" + strings.Join(args, ", ") + ">"
 		}
 	default:
 		base = t.Name
@@ -208,6 +247,7 @@ func CopySchema(schema *Schema) *Schema {
 	}
 	cp.Types = slices.Clone(schema.Types)
 	for i := range cp.Types {
+		cp.Types[i].TypeParams = slices.Clone(cp.Types[i].TypeParams)
 		cp.Types[i].Constructors = slices.Clone(cp.Types[i].Constructors)
 		for j := range cp.Types[i].Constructors {
 			c := &cp.Types[i].Constructors[j]
@@ -230,7 +270,86 @@ func copyTypeExpr(expr TypeExpr) TypeExpr {
 		element := copyTypeExpr(*expr.Element)
 		expr.Element = &element
 	}
+	if expr.Key != nil {
+		key := copyTypeExpr(*expr.Key)
+		expr.Key = &key
+	}
+	if expr.Value != nil {
+		value := copyTypeExpr(*expr.Value)
+		expr.Value = &value
+	}
+	if len(expr.TypeArgs) > 0 {
+		args := make([]TypeExpr, len(expr.TypeArgs))
+		for i, arg := range expr.TypeArgs {
+			args[i] = copyTypeExpr(arg)
+		}
+		expr.TypeArgs = args
+	}
 	return expr
+}
+
+// TypeParamEnv maps typ's type parameter names to args.
+// It returns nil when typ is non-generic or arity does not match.
+func TypeParamEnv(typ *Type, args []TypeExpr) map[string]TypeExpr {
+	if typ == nil || len(typ.TypeParams) == 0 || len(typ.TypeParams) != len(args) {
+		return nil
+	}
+	env := make(map[string]TypeExpr, len(typ.TypeParams))
+	for i, param := range typ.TypeParams {
+		env[param] = args[i]
+	}
+	return env
+}
+
+// SubstituteTypeExpr replaces type-parameter references in expr using env.
+func SubstituteTypeExpr(expr TypeExpr, env map[string]TypeExpr) TypeExpr {
+	if len(env) == 0 {
+		return expr
+	}
+	switch expr.Kind {
+	case TypeExprTypeParam:
+		if sub, ok := env[expr.Name]; ok {
+			sub = copyTypeExpr(sub)
+			sub.Optional = sub.Optional || expr.Optional
+			return sub
+		}
+	case TypeExprList:
+		if expr.Element != nil {
+			elem := SubstituteTypeExpr(*expr.Element, env)
+			expr.Element = &elem
+		}
+	case TypeExprMap:
+		if expr.Key != nil {
+			k := SubstituteTypeExpr(*expr.Key, env)
+			expr.Key = &k
+		}
+		if expr.Value != nil {
+			v := SubstituteTypeExpr(*expr.Value, env)
+			expr.Value = &v
+		}
+	case TypeExprNamed:
+		if len(expr.TypeArgs) > 0 {
+			args := make([]TypeExpr, len(expr.TypeArgs))
+			for i, arg := range expr.TypeArgs {
+				args[i] = SubstituteTypeExpr(arg, env)
+			}
+			expr.TypeArgs = args
+		}
+	}
+	return expr
+}
+
+// SubstituteFields returns a copy of fields with type parameters replaced using env.
+func SubstituteFields(fields []Field, env map[string]TypeExpr) []Field {
+	if len(env) == 0 || len(fields) == 0 {
+		return fields
+	}
+	out := make([]Field, len(fields))
+	for i, f := range fields {
+		f.Type = SubstituteTypeExpr(f.Type, env)
+		out[i] = f
+	}
+	return out
 }
 
 // ValidateSchema checks identity, access metadata, and schema size.

@@ -34,6 +34,8 @@ const (
 	TypeExprPrimitive = plugimpl.TypeExprPrimitive
 	TypeExprNamed     = plugimpl.TypeExprNamed
 	TypeExprList      = plugimpl.TypeExprList
+	TypeExprMap       = plugimpl.TypeExprMap
+	TypeExprTypeParam = plugimpl.TypeExprTypeParam
 )
 
 // TypeExpr describes a schema type expression.

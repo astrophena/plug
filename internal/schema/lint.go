@@ -31,52 +31,62 @@ func Lint(s *Schema) []error {
 		}
 	}
 
-	var (
-		groups = groupConstructors(s)
-		used   = make(map[string]bool)
-		visit  func(typeRef)
-	)
-	visit = func(ref typeRef) {
-		if ref.element != nil {
-			visit(*ref.element)
-			return
-		}
-		if isPrimitive(ref.name) || used[ref.name] {
-			return
-		}
-		used[ref.name] = true
+	if len(s.methods) > 0 {
+		var (
+			groups = groupConstructors(s)
+			used   = make(map[string]bool)
+			visit  func(typeRef)
+		)
+		visit = func(ref typeRef) {
+			if ref.element != nil {
+				visit(*ref.element)
+				return
+			}
+			if ref.key != nil && ref.value != nil {
+				visit(*ref.key)
+				visit(*ref.value)
+				return
+			}
+			for _, arg := range ref.args {
+				visit(arg)
+			}
+			if isPrimitive(ref.name) || used[ref.name] {
+				return
+			}
+			used[ref.name] = true
 
-		for _, c := range groups[ref.name] {
-			for _, f := range c.fields {
-				visit(f.typ)
+			for _, c := range groups[ref.name] {
+				for _, f := range c.fields {
+					visit(f.typ)
+				}
 			}
 		}
-	}
 
-	for _, m := range s.methods {
-		for _, f := range m.fields {
-			visit(f.typ)
+		for _, m := range s.methods {
+			for _, f := range m.fields {
+				visit(f.typ)
+			}
+			visit(m.response)
+			if m.errorType != nil {
+				visit(*m.errorType)
+			}
 		}
-		visit(m.response)
-		if m.errorType != nil {
-			visit(*m.errorType)
-		}
-	}
 
-	for _, newtype := range s.newtypes {
-		if !used[newtype.name] {
-			issues = append(issues, diagnostic(newtype.position, "newtype %q is declared but never referenced", newtype.name))
+		for _, newtype := range s.newtypes {
+			if !used[newtype.name] {
+				issues = append(issues, diagnostic(newtype.position, "newtype %q is declared but never referenced", newtype.name))
+			}
 		}
-	}
 
-	seen := make(map[string]bool)
-	for _, c := range s.constructors {
-		if seen[c.result] {
-			continue
-		}
-		seen[c.result] = true
-		if !used[c.result] {
-			issues = append(issues, diagnostic(c.position, "type %q is declared but never referenced by any method", c.result))
+		seen := make(map[string]bool)
+		for _, c := range s.constructors {
+			if seen[c.result] {
+				continue
+			}
+			seen[c.result] = true
+			if !used[c.result] {
+				issues = append(issues, diagnostic(c.position, "type %q is declared but never referenced by any method", c.result))
+			}
 		}
 	}
 

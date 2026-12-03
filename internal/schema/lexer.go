@@ -18,11 +18,16 @@ const (
 	tokString
 	tokDoc
 	tokColon
+	tokColonColon
 	tokSemi
+	tokComma
 	tokEqual
 	tokQuest
 	tokLess
 	tokGreater
+	tokLBrace
+	tokRBrace
+	tokStar
 	tokArrow
 )
 
@@ -73,6 +78,16 @@ func (l *lexer) next() (token, error) {
 		return token{
 			kind:     tokArrow,
 			text:     "->",
+			position: pos,
+		}, nil
+	}
+
+	if strings.HasPrefix(l.source[l.offset:], "::") {
+		l.advance()
+		l.advance()
+		return token{
+			kind:     tokColonColon,
+			text:     "::",
 			position: pos,
 		}, nil
 	}
@@ -139,6 +154,8 @@ func (l *lexer) next() (token, error) {
 		kind = tokColon
 	case ';':
 		kind = tokSemi
+	case ',':
+		kind = tokComma
 	case '=':
 		kind = tokEqual
 	case '?':
@@ -147,6 +164,12 @@ func (l *lexer) next() (token, error) {
 		kind = tokLess
 	case '>':
 		kind = tokGreater
+	case '{':
+		kind = tokLBrace
+	case '}':
+		kind = tokRBrace
+	case '*':
+		kind = tokStar
 	default:
 		return token{}, diagnostic(pos, "unexpected character %q", v)
 	}

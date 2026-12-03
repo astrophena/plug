@@ -8,6 +8,7 @@ package schema
 import (
 	"fmt"
 	gotoken "go/token"
+	"strings"
 )
 
 // Schema is a parsed and validated Plug schema.
@@ -16,12 +17,21 @@ type Schema struct {
 	position      Position
 	major         uint16
 	documentation string
+	uses          []useDecl
 	permissions   []permission
 	newtypes      []newtype
 	types         []declaredType // record and sum documentation declarations
 	constructors  []constructor
 	categories    []category
 	methods       []method
+}
+
+type useDecl struct {
+	path     string
+	all      bool
+	items    []string
+	category int
+	position Position
 }
 
 type category struct {
@@ -34,6 +44,7 @@ type category struct {
 
 type declaredType struct {
 	name          string
+	typeParams    []string
 	documentation string
 	position      Position
 }
@@ -56,6 +67,7 @@ type constructor struct {
 	documentation string
 	fields        []field // wire order
 	result        string
+	typeParams    []string
 	position      Position
 	id            uint32
 	httpStatus    int
@@ -89,17 +101,35 @@ type field struct {
 
 type typeRef struct {
 	name     string
-	element  *typeRef // non-nil for lists
+	element  *typeRef  // non-nil for lists
+	key      *typeRef  // non-nil for maps
+	value    *typeRef  // non-nil for maps
+	args     []typeRef // non-empty for parameterized types
 	optional bool
 }
 
-// String formats t in schema syntax.
-func (t typeRef) String() string {
+// String formats t in readable schema syntax.
+func (t typeRef) String() string { return t.format(", ") }
+
+// canonical formats t for wire identity text with no spaces.
+func (t typeRef) canonical() string { return t.format(",") }
+
+func (t typeRef) format(sep string) string {
 	var s string
-	if t.element != nil {
-		s = "list<" + t.element.String() + ">"
-	} else {
+	switch {
+	case t.element != nil:
+		s = "list<" + t.element.format(sep) + ">"
+	case t.key != nil && t.value != nil:
+		s = "map<" + t.key.format(sep) + sep + t.value.format(sep) + ">"
+	default:
 		s = t.name
+		if len(t.args) > 0 {
+			parts := make([]string, len(t.args))
+			for i, arg := range t.args {
+				parts[i] = arg.format(sep)
+			}
+			s += "<" + strings.Join(parts, sep) + ">"
+		}
 	}
 	if t.optional {
 		s += "?"
@@ -107,16 +137,27 @@ func (t typeRef) String() string {
 	return s
 }
 
+func formatTypeParams(params []string, sep string) string {
+	if len(params) == 0 {
+		return ""
+	}
+	return "<" + strings.Join(params, sep) + ">"
+}
+
 func isPrimitive(name string) bool {
 	switch name {
-	case "bool", "bytes", "f64", "i32", "i64", "raw", "string", "u32", "u64", "void":
+	case "bool", "bytes", "f64", "i32", "i64", "raw", "string", "time", "u32", "u64", "void":
 		return true
 	}
 	return false
 }
 
+func (t typeRef) isPlainName() bool {
+	return t.element == nil && t.key == nil && len(t.args) == 0
+}
+
 func isRaw(ref typeRef) bool {
-	return ref.name == "raw" && ref.element == nil && !ref.optional
+	return ref.name == "raw" && ref.isPlainName() && !ref.optional
 }
 
 func validIdentifier(name string) bool {

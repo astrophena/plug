@@ -10,6 +10,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"go.astrophena.name/base/testutil"
@@ -85,6 +86,61 @@ func TestCodecs(t *testing.T) {
 		"list": func(t *testing.T) { checkCodec(t, ListCodec(I32Codec), []int32{1, 2, 3}, []byte{3, 2, 4, 6}) },
 		"optional": func(t *testing.T) {
 			checkCodec(t, OptionalCodec(StringCodec), Some("value"), []byte{1, 5, 'v', 'a', 'l', 'u', 'e'})
+		},
+		"time epoch": func(t *testing.T) {
+			checkCodec(t, TimeCodec, time.Unix(0, 0).UTC(), []byte{0, 0})
+		},
+		"time nanos": func(t *testing.T) {
+			ts := time.Date(2026, 4, 15, 12, 30, 45, 123456789, time.UTC)
+			want := append(binary.AppendVarint(nil, ts.Unix()), binary.AppendUvarint(nil, uint64(ts.Nanosecond()))...)
+			checkCodec(t, TimeCodec, ts, want)
+		},
+		"time zero": func(t *testing.T) {
+			data := mustEncode(t, TimeCodec, time.Time{})
+			got, err := Decode(TimeCodec, data, maxListElements, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.IsZero() {
+				t.Fatalf("got %v, want zero time", got)
+			}
+		},
+		"time non-UTC normalized": func(t *testing.T) {
+			loc := time.FixedZone("UTC+3", 3*3600)
+			ts := time.Date(2026, 4, 15, 15, 30, 45, 500, loc)
+			data := mustEncode(t, TimeCodec, ts)
+			got, err := Decode(TimeCodec, data, maxListElements, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Equal(ts) || got.Location() != time.UTC {
+				t.Fatalf("got %v (%v), want UTC equivalent of %v", got, got.Location(), ts)
+			}
+		},
+		"time far future": func(t *testing.T) {
+			ts := time.Date(2500, 1, 1, 0, 0, 0, 999_999_999, time.UTC)
+			data := mustEncode(t, TimeCodec, ts)
+			got, err := Decode(TimeCodec, data, maxListElements, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.AssertEqual(t, got, ts)
+		},
+		"map": func(t *testing.T) {
+			c := MapCodec(StringCodec, I32Codec)
+			want := map[string]int32{"a": 1, "b": -2}
+			data := mustEncode(t, c, want)
+			got, err := Decode(c, data, maxListElements, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.AssertEqual(t, got, want)
+
+			empty, err := Decode(c, []byte{0}, maxListElements, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.AssertEqual(t, empty, map[string]int32{})
 		},
 	}
 	for name, run := range cases {
@@ -263,6 +319,30 @@ func TestCodecFailures(t *testing.T) {
 				return err
 			},
 			want: "overflows u32",
+		},
+		"time nsec out of range": {
+			run: func() error {
+				payload := append(binary.AppendVarint(nil, 0), binary.AppendUvarint(nil, 1_000_000_000)...)
+				_, err := Decode(TimeCodec, payload, 0, 0)
+				return err
+			},
+			want: "nanoseconds",
+		},
+		"map duplicate key": {
+			run: func() error {
+				// count=2, ("a", 1), ("a", 2)
+				payload := []byte{2, 1, 'a', 2, 1, 'a', 4}
+				_, err := Decode(MapCodec(StringCodec, I32Codec), payload, maxListElements, 0)
+				return err
+			},
+			want: "duplicate map key",
+		},
+		"map limit": {
+			run: func() error {
+				_, err := Decode(MapCodec(StringCodec, I32Codec), []byte{2}, 1, 0)
+				return err
+			},
+			want: "maximum is 1",
 		},
 	}
 	for name, tc := range cases {

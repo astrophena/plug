@@ -112,6 +112,82 @@ func TestValidation(t *testing.T) {
 			`category "Items"`,
 			"contains no types or methods",
 		},
+		"time newtype": {
+			`type CreatedAt = time`,
+			"must use a scalar primitive",
+		},
+		"map bool key": {
+			`item values: map<bool, string> = Item`,
+			"map key type",
+		},
+		"map f64 key": {
+			`item values: map<f64, string> = Item`,
+			"map key type",
+		},
+		"map bytes key": {
+			`item values: map<bytes, string> = Item`,
+			"map key type",
+		},
+		"map time key": {
+			`item values: map<time, string> = Item`,
+			"map key type",
+		},
+		"map optional key": {
+			`item values: map<string?, i32> = Item`,
+			"map keys cannot be optional",
+		},
+		"map optional value": {
+			`item values: map<string, i32?> = Item`,
+			"map values cannot be optional",
+		},
+		"map in GET": {
+			`x.get values: map<string, i32> -> void http GET "/items"`,
+			"must be a scalar or list of scalars",
+		},
+		"generic optional type arg": {
+			`box value: T = Box<T>; x.get -> Box<string?>`,
+			"type arguments cannot be optional",
+		},
+		"generic arity mismatch": {
+			`pair first: A second: B = Pair<A, B>; x.get -> Pair<string>`,
+			"expects 2 type arguments, got 1",
+		},
+		"non-generic type args": {
+			`item id: i64 = Item; x.get -> Item<string>`,
+			"does not accept type arguments",
+		},
+		"generic mismatch across constructors": {
+			`ok value: T = Result<T, E>; err value: E = Result<E>`,
+			"declares type parameters",
+		},
+		"generic unused type param": {
+			`box value: T = Box<T, U>`,
+			"is unused",
+		},
+		"generic error type": {
+			`failed detail: T = Failure<T>; x.get -> void throws Failure`,
+			"cannot have type parameters",
+		},
+		"generic map key constraint": {
+			`dict entries: map<K, V> = Dict<K, V>; x.get -> Dict<bytes, string>`,
+			"must be a valid map key",
+		},
+		"generic transitive map key constraint": {
+			`inner entries: map<K, V> = Inner<K, V>; outer data: Inner<K, V> = Outer<K, V>; x.get -> Outer<f64, string>`,
+			"must be a valid map key",
+		},
+		"recursive via generic": {
+			`box value: T = Box<T>; node next: Box<Node> = Node`,
+			"recursive type cycle",
+		},
+		"error inside generic": {
+			`box value: T = Box<T>; failed = Failure; x.get -> Box<Failure> throws Failure`,
+			"cannot be used as a response",
+		},
+		"newtype with type params": {
+			`type ID<T> = string`,
+			"cannot have type parameters",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -122,6 +123,12 @@ func (e *Encoder) Bytes(value []byte) {
 	}
 	e.U32(uint32(len(value)))
 	e.data = append(e.data, value...)
+}
+
+// Time encodes a UTC instant as signed Unix seconds followed by nanoseconds.
+func (e *Encoder) Time(value time.Time) {
+	e.I64(value.Unix())
+	e.U32(uint32(value.Nanosecond()))
 }
 
 // Raw appends bytes without a length prefix, preserving unknown constructors.
@@ -302,6 +309,20 @@ func (d *Decoder) Bytes() []byte {
 		return nil
 	}
 	return d.take(int(length))
+}
+
+// Time decodes a UTC instant.
+func (d *Decoder) Time() time.Time {
+	sec := d.I64()
+	nsec := d.U32()
+	if d.err != nil {
+		return time.Time{}
+	}
+	if nsec >= 1_000_000_000 {
+		d.fail(fmt.Errorf("plug: time nanoseconds %d out of range", nsec))
+		return time.Time{}
+	}
+	return time.Unix(sec, int64(nsec)).UTC()
 }
 
 // BeginRecord bounds decoding to a length-delimited record
@@ -493,6 +514,56 @@ func ListCodec[T any](codec Codec[T]) Codec[[]T] {
 	}
 }
 
+// MapCodec returns a map codec with keys encoded by keyCodec and values by valueCodec.
+func MapCodec[K comparable, V any](keyCodec Codec[K], valueCodec Codec[V]) Codec[map[K]V] {
+	return Codec[map[K]V]{
+		Encode: func(e *Encoder, values map[K]V) {
+			if uint64(len(values)) > uint64(e.maxListElements) {
+				e.Fail(fmt.Errorf("plug: map has %d entries; maximum is %d", len(values), e.maxListElements))
+				return
+			}
+			e.U32(uint32(len(values)))
+			for k, v := range values {
+				keyCodec.Encode(e, k)
+				valueCodec.Encode(e, v)
+			}
+		},
+		Decode: func(d *Decoder) map[K]V {
+			length := d.U32()
+			if d.err != nil {
+				return nil
+			}
+			if length > d.maxListElements {
+				d.fail(fmt.Errorf("plug: map has %d entries; maximum is %d", length, d.maxListElements))
+				return nil
+			}
+			if length > d.elementsLeft {
+				d.fail(fmt.Errorf("plug: total map entries exceed %d", d.maxListElements))
+				return nil
+			}
+			d.elementsLeft -= length
+
+			values := make(map[K]V)
+			for range length {
+				k := keyCodec.Decode(d)
+				v := valueCodec.Decode(d)
+				if d.err != nil {
+					return nil
+				}
+				if _, dup := values[k]; dup {
+					d.fail(fmt.Errorf("plug: duplicate map key %v", k))
+					return nil
+				}
+				if !Reserve[K](d, 1) || !Reserve[V](d, 1) {
+					return nil
+				}
+				values[k] = v
+			}
+			return values
+		},
+	}
+}
+
 // Primitive codecs encode and decode built-in schema types.
 var (
 	BoolCodec   = Codec[bool]{Encode: (*Encoder).Bool, Decode: (*Decoder).Bool}
@@ -501,6 +572,7 @@ var (
 	I32Codec    = Codec[int32]{Encode: (*Encoder).I32, Decode: (*Decoder).I32}
 	I64Codec    = Codec[int64]{Encode: (*Encoder).I64, Decode: (*Decoder).I64}
 	StringCodec = Codec[string]{Encode: (*Encoder).String, Decode: (*Decoder).String}
+	TimeCodec   = Codec[time.Time]{Encode: (*Encoder).Time, Decode: (*Decoder).Time}
 	U32Codec    = Codec[uint32]{Encode: (*Encoder).U32, Decode: (*Decoder).U32}
 	U64Codec    = Codec[uint64]{Encode: (*Encoder).U64, Decode: (*Decoder).U64}
 	VoidCodec   = Codec[Void]{

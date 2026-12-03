@@ -23,6 +23,7 @@ func constructorText(pkg string, c constructor, full bool) string {
 	writeFields(&b, c.fields, full)
 	b.WriteString(" = ")
 	b.WriteString(c.result)
+	b.WriteString(formatTypeParams(c.typeParams, ","))
 	if full && c.httpStatus != 0 {
 		b.WriteString(" httpStatus ")
 		b.WriteString(strconv.Itoa(c.httpStatus))
@@ -35,10 +36,10 @@ func methodText(m method, full bool) string {
 	b.WriteString(m.name)
 	writeFields(&b, m.fields, full)
 	b.WriteString(" -> ")
-	b.WriteString(m.response.String())
+	b.WriteString(m.response.canonical())
 	if m.errorType != nil {
 		b.WriteString(" throws ")
-		b.WriteString(m.errorType.String())
+		b.WriteString(m.errorType.canonical())
 	}
 	if !full {
 		return b.String()
@@ -67,7 +68,7 @@ func writeFields(b *strings.Builder, fields []field, full bool) {
 		b.WriteByte(' ')
 		b.WriteString(f.name)
 		b.WriteByte(':')
-		b.WriteString(f.typ.String())
+		b.WriteString(f.typ.canonical())
 	}
 }
 
