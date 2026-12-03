@@ -16,10 +16,24 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// Cursor identifies a position in a paginated list.
+type Cursor string
 
 // UserID identifies a user.
 type UserID int64
+
+// Greeting is a localized greeting message.
+type Greeting struct {
+	// ID is the greeting ID.
+	ID string `json:"id"`
+	// Translations maps language codes to greeting text.
+	Translations map[string]string `json:"translations"`
+	// CreatedAt is when the greeting was recorded.
+	CreatedAt time.Time `json:"createdAt"`
+}
 
 // LookupError is returned when a user lookup fails.
 type LookupError interface {
@@ -66,6 +80,14 @@ func (*UnknownLookupError) plugLookupError() {}
 // Error reports an unknown constructor.
 func (u *UnknownLookupError) Error() string {
 	return fmt.Sprintf("unknown LookupError constructor %q", u.Constructor)
+}
+
+// Page holds a page of items and an optional cursor.
+type Page[T any] struct {
+	// Items are the elements in this page.
+	Items []T `json:"items"`
+	// NextCursor is the cursor for the next page, if any.
+	NextCursor Option[Cursor] `json:"nextCursor,omitzero"`
 }
 
 // Role is a user's access role.
@@ -118,10 +140,51 @@ type GetUserRequest struct {
 	ID UserID `json:"id"`
 }
 
+// ListGreetingsRequest contains the request fields for greeter.listGreetings.
+type ListGreetingsRequest struct {
+	// Cursor continues a previous listing.
+	Cursor Option[Cursor] `json:"cursor,omitzero"`
+}
+
 // ListUsersRequest contains the request fields for greeter.listUsers.
 type ListUsersRequest struct {
 	// Limit is the maximum number of users to return.
 	Limit uint32 `json:"limit"`
+}
+
+// SaveGreetingRequest contains the request fields for greeter.saveGreeting.
+type SaveGreetingRequest struct {
+	// ID is the greeting ID.
+	ID string `json:"id"`
+	// Translations maps language codes to greeting text.
+	Translations map[string]string `json:"translations"`
+}
+
+var sumUnmarshalers = json.JoinUnmarshalers(
+	json.UnmarshalFunc(func(data []byte, dst *LookupError) error {
+		v, err := decodeLookupErrorJSON(data)
+		if err != nil {
+			return err
+		}
+		*dst = v
+		return nil
+	}),
+	json.UnmarshalFunc(func(data []byte, dst *Role) error {
+		v, err := decodeRoleJSON(data)
+		if err != nil {
+			return err
+		}
+		*dst = v
+		return nil
+	}),
+)
+
+func decodeJSONValue[T any](data []byte) (T, error) {
+	var v T
+	if err := json.Unmarshal(data, &v, json.WithUnmarshalers(sumUnmarshalers)); err != nil {
+		return v, err
+	}
+	return v, nil
 }
 
 // MarshalJSON includes the Plug constructor name in the type field.
@@ -217,6 +280,41 @@ func decodeRoleJSON(data []byte) (Role, error) {
 		return nil, err
 	}
 	return v, nil
+}
+
+func decodePageJSON[T any](data []byte, decodeT func([]byte) (T, error)) (Page[T], error) {
+	var v Page[T]
+	var raw struct {
+		Items      jsontext.Value `json:"items"`
+		NextCursor Option[Cursor] `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return v, err
+	}
+	var items1 []jsontext.Value
+	if err := json.Unmarshal(raw.Items, &items1); err != nil {
+		return v, fmt.Errorf("decode field items: %w", err)
+	}
+	v.Items = make([]T, len(items1))
+	for index1 := range items1 {
+		decoded2, err := decodeT(items1[index1])
+		if err != nil {
+			return v, fmt.Errorf("decode field items: %w", err)
+		}
+		v.Items[index1] = decoded2
+	}
+	v.NextCursor = raw.NextCursor
+	return v, nil
+}
+
+// UnmarshalJSON decodes Page fields.
+func (v *Page[T]) UnmarshalJSON(data []byte) error {
+	decoded, err := decodePageJSON[T](data, decodeJSONValue[T])
+	if err != nil {
+		return err
+	}
+	*v = decoded
+	return nil
 }
 
 // UnmarshalJSON decodes sum fields using the type discriminator.
@@ -437,6 +535,33 @@ func (c *Client) GetUser(ctx context.Context, req GetUserRequest) (User, error) 
 	return result, nil
 }
 
+// ListGreetings returns a page of greetings.
+func (c *Client) ListGreetings(ctx context.Context, req ListGreetingsRequest) (Page[Greeting], error) {
+	path := "/v1/greetings"
+	query := make(url.Values)
+	if v, ok := req.Cursor.Value(); ok {
+		query.Set("cursor", string(v))
+	}
+	if q := query.Encode(); q != "" {
+		path += "?" + q
+	}
+	var (
+		zero   Page[Greeting]
+		result Page[Greeting]
+	)
+	var data jsontext.Value
+	if err := c.do(ctx, "GET", path, nil, &data); err != nil {
+		return zero, err
+	}
+	data = bytes.TrimSpace(data)
+	decoded1, err := decodePageJSON(data, decodeJSONValue[Greeting])
+	if err != nil {
+		return zero, fmt.Errorf("decode response: %w", err)
+	}
+	result = decoded1
+	return result, nil
+}
+
 // ListUsers lists at most the requested number of users.
 func (c *Client) ListUsers(ctx context.Context, req ListUsersRequest) ([]User, error) {
 	path := "/v1/users"
@@ -458,4 +583,16 @@ func (c *Client) ListUsers(ctx context.Context, req ListUsersRequest) ([]User, e
 // Ping checks that the server is alive.
 func (c *Client) Ping(ctx context.Context) error {
 	return c.do(ctx, "GET", "/healthz", nil, nil)
+}
+
+// SaveGreeting stores localized greeting text.
+func (c *Client) SaveGreeting(ctx context.Context, req SaveGreetingRequest) (Greeting, error) {
+	var (
+		zero   Greeting
+		result Greeting
+	)
+	if err := c.do(ctx, "POST", "/v1/greetings", req, &result); err != nil {
+		return zero, err
+	}
+	return result, nil
 }

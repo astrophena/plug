@@ -11,6 +11,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"time"
 
 	plug "go.astrophena.name/plug"
 	plughttp "go.astrophena.name/plug/plughttp"
@@ -23,16 +24,31 @@ const (
 	constructorIDGuest     uint32 = 0x14206071
 	constructorIDNotFound  uint32 = 0x0668b7e5
 
-	methodIDGetUser   uint32 = 0xaef1a18f
-	methodIDListUsers uint32 = 0x4528c24b
-	methodIDPing      uint32 = 0xd28fc86c
+	methodIDGetUser       uint32 = 0xaef1a18f
+	methodIDListGreetings uint32 = 0xf688aea0
+	methodIDListUsers     uint32 = 0x4528c24b
+	methodIDPing          uint32 = 0xd28fc86c
+	methodIDSaveGreeting  uint32 = 0x27e6f111
 )
 
 // PermissionUserRead allows callers to read users.
 const PermissionUserRead = "user.read"
 
+// Cursor identifies a position in a paginated list.
+type Cursor string
+
 // UserID identifies a user.
 type UserID int64
+
+// Greeting is a localized greeting message.
+type Greeting struct {
+	// ID is the greeting ID.
+	ID string `json:"id"`
+	// Translations maps language codes to greeting text.
+	Translations map[string]string `json:"translations"`
+	// CreatedAt is when the greeting was recorded.
+	CreatedAt time.Time `json:"createdAt"`
+}
 
 // LookupError is returned when a user lookup fails.
 type LookupError interface {
@@ -78,6 +94,14 @@ func (*UnknownLookupError) plugLookupError() {}
 
 // Error reports an unknown constructor.
 func (*UnknownLookupError) Error() string { return "unknown LookupError" }
+
+// Page holds a page of items and an optional cursor.
+type Page[T any] struct {
+	// Items are the elements in this page.
+	Items []T `json:"items"`
+	// NextCursor is the cursor for the next page, if any.
+	NextCursor plug.Option[Cursor] `json:"nextCursor,omitzero"`
+}
 
 // Role is a user's access role.
 type Role interface {
@@ -129,10 +153,51 @@ type GetUserRequest struct {
 	ID UserID `json:"id"`
 }
 
+// ListGreetingsRequest contains the request fields for greeter.listGreetings.
+type ListGreetingsRequest struct {
+	// Cursor continues a previous listing.
+	Cursor plug.Option[Cursor] `json:"cursor,omitzero"`
+}
+
 // ListUsersRequest contains the request fields for greeter.listUsers.
 type ListUsersRequest struct {
 	// Limit is the maximum number of users to return.
 	Limit uint32 `json:"limit"`
+}
+
+// SaveGreetingRequest contains the request fields for greeter.saveGreeting.
+type SaveGreetingRequest struct {
+	// ID is the greeting ID.
+	ID string `json:"id"`
+	// Translations maps language codes to greeting text.
+	Translations map[string]string `json:"translations"`
+}
+
+var sumUnmarshalers = json.JoinUnmarshalers(
+	json.UnmarshalFunc(func(data []byte, dst *LookupError) error {
+		v, err := decodeLookupErrorJSON(data)
+		if err != nil {
+			return err
+		}
+		*dst = v
+		return nil
+	}),
+	json.UnmarshalFunc(func(data []byte, dst *Role) error {
+		v, err := decodeRoleJSON(data)
+		if err != nil {
+			return err
+		}
+		*dst = v
+		return nil
+	}),
+)
+
+func decodeJSONValue[T any](data []byte) (T, error) {
+	var v T
+	if err := json.Unmarshal(data, &v, json.WithUnmarshalers(sumUnmarshalers)); err != nil {
+		return v, err
+	}
+	return v, nil
 }
 
 // MarshalJSON includes the Plug constructor name in the type field.
@@ -250,6 +315,41 @@ func decodeRoleJSON(data []byte) (Role, error) {
 	return v, nil
 }
 
+func decodePageJSON[T any](data []byte, decodeT func([]byte) (T, error)) (Page[T], error) {
+	var v Page[T]
+	var raw struct {
+		Items      jsontext.Value      `json:"items"`
+		NextCursor plug.Option[Cursor] `json:"nextCursor"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return v, err
+	}
+	var items1 []jsontext.Value
+	if err := json.Unmarshal(raw.Items, &items1); err != nil {
+		return v, fmt.Errorf("decode field items: %w", err)
+	}
+	v.Items = make([]T, len(items1))
+	for index1 := range items1 {
+		decoded2, err := decodeT(items1[index1])
+		if err != nil {
+			return v, fmt.Errorf("decode field items: %w", err)
+		}
+		v.Items[index1] = decoded2
+	}
+	v.NextCursor = raw.NextCursor
+	return v, nil
+}
+
+// UnmarshalJSON decodes Page fields.
+func (v *Page[T]) UnmarshalJSON(data []byte) error {
+	decoded, err := decodePageJSON[T](data, decodeJSONValue[T])
+	if err != nil {
+		return err
+	}
+	*v = decoded
+	return nil
+}
+
 // UnmarshalJSON decodes sum fields using the type discriminator.
 func (v *User) UnmarshalJSON(data []byte) error {
 	var raw struct {
@@ -281,9 +381,32 @@ func decodeGetUserHTTP(fields map[string]jsontext.Value, v *GetUserRequest) erro
 	return nil
 }
 
+func decodeListGreetingsHTTP(fields map[string]jsontext.Value, v *ListGreetingsRequest) error {
+	if len(fields["cursor"]) == 0 || string(fields["cursor"]) == "null" {
+		v.Cursor = plug.Option[Cursor]{}
+	} else {
+		var decoded0 Cursor
+		if err := json.Unmarshal(fields["cursor"], &decoded0); err != nil {
+			return fmt.Errorf("decode field cursor: %w", err)
+		}
+		v.Cursor = plug.Some(decoded0)
+	}
+	return nil
+}
+
 func decodeListUsersHTTP(fields map[string]jsontext.Value, v *ListUsersRequest) error {
 	if err := json.Unmarshal(fields["limit"], &v.Limit); err != nil {
 		return fmt.Errorf("decode field limit: %w", err)
+	}
+	return nil
+}
+
+func decodeSaveGreetingHTTP(fields map[string]jsontext.Value, v *SaveGreetingRequest) error {
+	if err := json.Unmarshal(fields["id"], &v.ID); err != nil {
+		return fmt.Errorf("decode field id: %w", err)
+	}
+	if err := json.Unmarshal(fields["translations"], &v.Translations); err != nil {
+		return fmt.Errorf("decode field translations: %w", err)
 	}
 	return nil
 }
@@ -294,8 +417,8 @@ var Schema = plug.Schema{
 	Major:         1,
 	Family:        plugimpl.FamilyFingerprint("greeter", 1),
 	Documentation: "greeter is a small example service for Plug.\n\nFetch a [User] with [greeter.getUser], or list users with [greeter.listUsers].",
-	Fingerprint:   [32]byte{0xf9, 0xb6, 0x7c, 0x17, 0x48, 0xc6, 0x6c, 0xd1, 0x84, 0x9e, 0xae, 0xbc, 0xe6, 0x87, 0x64, 0xb6, 0xdb, 0x19, 0xd2, 0xf0, 0xb6, 0x91, 0x0c, 0xbf, 0xbf, 0x6d, 0xd3, 0x39, 0x54, 0xa9, 0x6d, 0x14},
-	Source:        "// greeter is a small example service for Plug.\n//\n// Fetch a [User] with [greeter.getUser], or list users with [greeter.listUsers].\npackage greeter version 1\n\n// user.read allows callers to read users.\npermission user.read\n\n// Data model groups types used by the greeter API.\ncategory \"Data model\"\n\n// LookupError is returned when a user lookup fails.\ntype LookupError\n\n// forbidden means the caller cannot access the user.\nforbidden\n  // reason explains why access was denied.\n  reason: string\n= LookupError httpStatus 403\n\n// notFound means the user does not exist.\nnotFound\n  // id is the missing user ID.\n  id: UserID\n= LookupError httpStatus 404\n\n// Role is a user's access role.\ntype Role\n\n// admin is an administrator role.\nadmin\n  // level is the administrator level.\n  level: u32\n= Role\n\n// guest is a guest role.\nguest = Role\n\n// user is a greeter user.\nuser\n  // id is the user's ID.\n  id: UserID\n  // name is the user's display name.\n  name: string\n  // labels are searchable labels.\n  labels: list<string>\n  // role is the user's access role.\n  role: Role\n  // email is the user's email address, if set.\n  email: string?\n= User\n\n// UserID identifies a user.\ntype UserID = i64\n\n// Users groups user lookup operations.\ncategory \"Users\"\n\n// greeter.getUser returns the requested user.\n//\n// # Lookup\n//\n// Look up a user by [UserID]:\n//\n//\tgreeter.getUser(id: 1)\n//\n// Results:\n//\n//   - A [User] if found and allowed.\n//   - A [LookupError] if the lookup fails.\ngreeter.getUser\n  // id is the user to look up.\n  //\n  // Use a [UserID] returned by [greeter.listUsers].\n  id: UserID\n-> User\n  throws LookupError\n  requires user.read\n  http GET \"/v1/users/{id}\"\n  http POST \"/v1/get-user\"\n\n// greeter.listUsers lists at most the requested number of users.\ngreeter.listUsers\n  // limit is the maximum number of users to return.\n  limit: u32\n-> list<User>\n  requires user.read\n  http GET \"/v1/users\"\n\n// Service groups health checks.\ncategory \"Service\"\n\n// greeter.ping checks that the server is alive.\ngreeter.ping -> void\n  public\n  http GET \"/healthz\"\n",
+	Fingerprint:   [32]byte{0x45, 0x8b, 0xd3, 0x98, 0xf5, 0xb4, 0x75, 0xcf, 0x10, 0xc1, 0x17, 0x9b, 0x06, 0x83, 0x75, 0xa4, 0x8c, 0x84, 0xc7, 0x4d, 0x67, 0x77, 0x92, 0x8f, 0xec, 0xe6, 0xb3, 0xc2, 0x56, 0x49, 0xcd, 0xcf},
+	Source:        "// greeter is a small example service for Plug.\n//\n// Fetch a [User] with [greeter.getUser], or list users with [greeter.listUsers].\npackage greeter version 1\n\n// user.read allows callers to read users.\npermission user.read\n\n// Data model groups types used by the greeter API.\ncategory \"Data model\"\n\n// Cursor identifies a position in a paginated list.\ntype Cursor = string\n\n// greeting is a localized greeting message.\ngreeting\n  // id is the greeting ID.\n  id: string\n  // translations maps language codes to greeting text.\n  translations: map<string, string>\n  // createdAt is when the greeting was recorded.\n  createdAt: time\n= Greeting\n\n// LookupError is returned when a user lookup fails.\ntype LookupError\n\n// forbidden means the caller cannot access the user.\nforbidden\n  // reason explains why access was denied.\n  reason: string\n= LookupError httpStatus 403\n\n// notFound means the user does not exist.\nnotFound\n  // id is the missing user ID.\n  id: UserID\n= LookupError httpStatus 404\n\n// page holds a page of items and an optional cursor.\npage\n  // items are the elements in this page.\n  items: list<T>\n  // nextCursor is the cursor for the next page, if any.\n  nextCursor: Cursor?\n= Page<T>\n\n// Role is a user's access role.\ntype Role\n\n// admin is an administrator role.\nadmin\n  // level is the administrator level.\n  level: u32\n= Role\n\n// guest is a guest role.\nguest = Role\n\n// user is a greeter user.\nuser\n  // id is the user's ID.\n  id: UserID\n  // name is the user's display name.\n  name: string\n  // labels are searchable labels.\n  labels: list<string>\n  // role is the user's access role.\n  role: Role\n  // email is the user's email address, if set.\n  email: string?\n= User\n\n// UserID identifies a user.\ntype UserID = i64\n\n// Users groups user lookup operations.\ncategory \"Users\"\n\n// greeter.getUser returns the requested user.\n//\n// # Lookup\n//\n// Look up a user by [UserID]:\n//\n//\tgreeter.getUser(id: 1)\n//\n// Results:\n//\n//   - A [User] if found and allowed.\n//   - A [LookupError] if the lookup fails.\ngreeter.getUser\n  // id is the user to look up.\n  //\n  // Use a [UserID] returned by [greeter.listUsers].\n  id: UserID\n-> User\n  throws LookupError\n  requires user.read\n  http GET \"/v1/users/{id}\"\n  http POST \"/v1/get-user\"\n\n// greeter.listUsers lists at most the requested number of users.\ngreeter.listUsers\n  // limit is the maximum number of users to return.\n  limit: u32\n-> list<User>\n  requires user.read\n  http GET \"/v1/users\"\n\n// Greetings groups localized greeting operations.\ncategory \"Greetings\"\n\n// greeter.listGreetings returns a page of greetings.\ngreeter.listGreetings\n  // cursor continues a previous listing.\n  cursor: Cursor?\n-> Page<Greeting>\n  public\n  http GET \"/v1/greetings\"\n\n// greeter.saveGreeting stores localized greeting text.\ngreeter.saveGreeting\n  // id is the greeting ID.\n  id: string\n  // translations maps language codes to greeting text.\n  translations: map<string, string>\n-> Greeting\n  requires user.read\n  http POST \"/v1/greetings\"\n\n// Service groups health checks.\ncategory \"Service\"\n\n// greeter.ping checks that the server is alive.\ngreeter.ping -> void\n  public\n  http GET \"/healthz\"\n",
 	Permissions: []plug.Permission{
 		{
 			Name:          "user.read",
@@ -306,12 +429,17 @@ var Schema = plug.Schema{
 		{
 			Name:          "Data model",
 			Documentation: "Data model groups types used by the greeter API.",
-			Types:         []string{"LookupError", "Role", "User", "UserID"},
+			Types:         []string{"Cursor", "Greeting", "LookupError", "Page", "Role", "User", "UserID"},
 		},
 		{
 			Name:          "Users",
 			Documentation: "Users groups user lookup operations.",
 			Methods:       []string{"greeter.getUser", "greeter.listUsers"},
+		},
+		{
+			Name:          "Greetings",
+			Documentation: "Greetings groups localized greeting operations.",
+			Methods:       []string{"greeter.listGreetings", "greeter.saveGreeting"},
 		},
 		{
 			Name:          "Service",
@@ -321,10 +449,45 @@ var Schema = plug.Schema{
 	},
 	Types: []plug.Type{
 		{
+			Name:          "Cursor",
+			Documentation: "Cursor identifies a position in a paginated list.",
+			Kind:          plug.TypeNewtype,
+			Underlying:    "string",
+		},
+		{
 			Name:          "UserID",
 			Documentation: "UserID identifies a user.",
 			Kind:          plug.TypeNewtype,
 			Underlying:    "i64",
+		},
+		{
+			Name:          "Greeting",
+			Documentation: "greeting is a localized greeting message.",
+			Kind:          plug.TypeRecord,
+			Constructors: []plug.Constructor{
+				{
+					Name:          "greeting",
+					Documentation: "greeting is a localized greeting message.",
+					ID:            0x5216ffd6,
+					Fields: []plug.Field{
+						{
+							Name:          "id",
+							Documentation: "id is the greeting ID.",
+							Type:          plugimpl.PrimitiveType("string"),
+						},
+						{
+							Name:          "translations",
+							Documentation: "translations maps language codes to greeting text.",
+							Type:          plugimpl.MapType(plugimpl.PrimitiveType("string"), plugimpl.PrimitiveType("string")),
+						},
+						{
+							Name:          "createdAt",
+							Documentation: "createdAt is when the greeting was recorded.",
+							Type:          plugimpl.PrimitiveType("time"),
+						},
+					},
+				},
+			},
 		},
 		{
 			Name:          "LookupError",
@@ -355,6 +518,31 @@ var Schema = plug.Schema{
 							Name:          "id",
 							Documentation: "id is the missing user ID.",
 							Type:          plugimpl.NamedType("UserID"),
+						},
+					},
+				},
+			},
+		},
+		{
+			Name:          "Page",
+			TypeParams:    []string{"T"},
+			Documentation: "page holds a page of items and an optional cursor.",
+			Kind:          plug.TypeRecord,
+			Constructors: []plug.Constructor{
+				{
+					Name:          "page",
+					Documentation: "page holds a page of items and an optional cursor.",
+					ID:            0x1957d25d,
+					Fields: []plug.Field{
+						{
+							Name:          "items",
+							Documentation: "items are the elements in this page.",
+							Type:          plugimpl.ListType(plugimpl.TypeParamType("T")),
+						},
+						{
+							Name:          "nextCursor",
+							Documentation: "nextCursor is the cursor for the next page, if any.",
+							Type:          plugimpl.OptionalType(plugimpl.NamedType("Cursor")),
 						},
 					},
 				},
@@ -451,6 +639,26 @@ var Schema = plug.Schema{
 			},
 		},
 		{
+			Name:          "greeter.listGreetings",
+			Documentation: "greeter.listGreetings returns a page of greetings.",
+			ID:            0xf688aea0,
+			Fields: []plug.Field{
+				{
+					Name:          "cursor",
+					Documentation: "cursor continues a previous listing.",
+					Type:          plugimpl.OptionalType(plugimpl.NamedType("Cursor")),
+				},
+			},
+			Response: plugimpl.NamedType("Page", plugimpl.NamedType("Greeting")),
+			Public:   true,
+			HTTP: []plug.HTTPBinding{
+				{
+					Verb: "GET",
+					Path: "/v1/greetings",
+				},
+			},
+		},
+		{
 			Name:          "greeter.listUsers",
 			Documentation: "greeter.listUsers lists at most the requested number of users.",
 			ID:            0x4528c24b,
@@ -483,6 +691,40 @@ var Schema = plug.Schema{
 				},
 			},
 		},
+		{
+			Name:          "greeter.saveGreeting",
+			Documentation: "greeter.saveGreeting stores localized greeting text.",
+			ID:            0x27e6f111,
+			Fields: []plug.Field{
+				{
+					Name:          "id",
+					Documentation: "id is the greeting ID.",
+					Type:          plugimpl.PrimitiveType("string"),
+				},
+				{
+					Name:          "translations",
+					Documentation: "translations maps language codes to greeting text.",
+					Type:          plugimpl.MapType(plugimpl.PrimitiveType("string"), plugimpl.PrimitiveType("string")),
+				},
+			},
+			Response:   plugimpl.NamedType("Greeting"),
+			Permission: "user.read",
+			HTTP: []plug.HTTPBinding{
+				{
+					Verb: "POST",
+					Path: "/v1/greetings",
+				},
+			},
+		},
+	},
+}
+
+var codecCursor = plugimpl.Codec[Cursor]{
+	Encode: func(enc *plugimpl.Encoder, v Cursor) {
+		plugimpl.StringCodec.Encode(enc, string(v))
+	},
+	Decode: func(dec *plugimpl.Decoder) Cursor {
+		return Cursor(plugimpl.StringCodec.Decode(dec))
 	},
 }
 
@@ -492,6 +734,24 @@ var codecUserID = plugimpl.Codec[UserID]{
 	},
 	Decode: func(dec *plugimpl.Decoder) UserID {
 		return UserID(plugimpl.I64Codec.Decode(dec))
+	},
+}
+
+var codecGreeting = plugimpl.Codec[Greeting]{
+	Encode: func(enc *plugimpl.Encoder, v Greeting) {
+		body := enc.BeginRecord()
+		plugimpl.StringCodec.Encode(enc, v.ID)
+		plugimpl.MapCodec(plugimpl.StringCodec, plugimpl.StringCodec).Encode(enc, v.Translations)
+		plugimpl.TimeCodec.Encode(enc, v.CreatedAt)
+		enc.EndValue(body)
+	},
+	Decode: func(dec *plugimpl.Decoder) (v Greeting) {
+		body := dec.BeginRecord()
+		v.ID = plugimpl.StringCodec.Decode(dec)
+		v.Translations = plugimpl.MapCodec(plugimpl.StringCodec, plugimpl.StringCodec).Decode(dec)
+		v.CreatedAt = plugimpl.TimeCodec.Decode(dec)
+		dec.FinishValue(body)
+		return v
 	},
 }
 
@@ -560,6 +820,26 @@ func matchLookupError(err error) (uint32, error, bool) {
 		}
 	}
 	return 0, nil, false
+}
+
+func codecPage[T any](codecT plugimpl.Codec[T]) plugimpl.Codec[Page[T]] {
+	return plugimpl.Codec[Page[T]]{
+		Encode: func(enc *plugimpl.Encoder, v Page[T]) {
+			body := enc.BeginRecord()
+			plugimpl.ListCodec(codecT).Encode(enc, v.Items)
+			if v.NextCursor.Present() {
+				plugimpl.OptionalCodec(codecCursor).Encode(enc, v.NextCursor)
+			}
+			enc.EndValue(body)
+		},
+		Decode: func(dec *plugimpl.Decoder) (v Page[T]) {
+			body := dec.BeginRecord()
+			v.Items = plugimpl.ListCodec(codecT).Decode(dec)
+			v.NextCursor = plugimpl.OptionalCodec(codecCursor).Decode(dec)
+			dec.FinishValue(body)
+			return v
+		},
+	}
 }
 
 var codecRole = plugimpl.Codec[Role]{
@@ -659,6 +939,19 @@ var codecGetUserRequest = plugimpl.Codec[GetUserRequest]{
 	},
 }
 
+var codecListGreetingsRequest = plugimpl.Codec[ListGreetingsRequest]{
+	Encode: func(enc *plugimpl.Encoder, v ListGreetingsRequest) {
+		if v.Cursor.Present() {
+			plugimpl.OptionalCodec(codecCursor).Encode(enc, v.Cursor)
+		}
+	},
+	Decode: func(dec *plugimpl.Decoder) (v ListGreetingsRequest) {
+		v.Cursor = plugimpl.OptionalCodec(codecCursor).Decode(dec)
+		dec.IgnoreRemaining()
+		return v
+	},
+}
+
 var codecListUsersRequest = plugimpl.Codec[ListUsersRequest]{
 	Encode: func(enc *plugimpl.Encoder, v ListUsersRequest) {
 		plugimpl.U32Codec.Encode(enc, v.Limit)
@@ -670,12 +963,33 @@ var codecListUsersRequest = plugimpl.Codec[ListUsersRequest]{
 	},
 }
 
+var codecSaveGreetingRequest = plugimpl.Codec[SaveGreetingRequest]{
+	Encode: func(enc *plugimpl.Encoder, v SaveGreetingRequest) {
+		plugimpl.StringCodec.Encode(enc, v.ID)
+		plugimpl.MapCodec(plugimpl.StringCodec, plugimpl.StringCodec).Encode(enc, v.Translations)
+	},
+	Decode: func(dec *plugimpl.Decoder) (v SaveGreetingRequest) {
+		v.ID = plugimpl.StringCodec.Decode(dec)
+		v.Translations = plugimpl.MapCodec(plugimpl.StringCodec, plugimpl.StringCodec).Decode(dec)
+		dec.IgnoreRemaining()
+		return v
+	},
+}
+
 var methodGetUser = plugimpl.NewRPC(
 	&Schema,
 	methodIDGetUser,
 	codecGetUserRequest,
 	codecUser,
 	errorsLookupError,
+)
+
+var methodListGreetings = plugimpl.NewRPC(
+	&Schema,
+	methodIDListGreetings,
+	codecListGreetingsRequest,
+	codecPage(codecGreeting),
+	plugimpl.ErrorCodec{},
 )
 
 var methodListUsers = plugimpl.NewRPC(
@@ -694,14 +1008,26 @@ var methodPing = plugimpl.NewRPC(
 	plugimpl.ErrorCodec{},
 )
 
+var methodSaveGreeting = plugimpl.NewRPC(
+	&Schema,
+	methodIDSaveGreeting,
+	codecSaveGreetingRequest,
+	codecGreeting,
+	plugimpl.ErrorCodec{},
+)
+
 // Handlers contains the service method handlers.
 type Handlers struct {
 	// GetUser handles greeter.getUser.
 	GetUser func(context.Context, GetUserRequest) (User, error)
+	// ListGreetings handles greeter.listGreetings.
+	ListGreetings func(context.Context, ListGreetingsRequest) (Page[Greeting], error)
 	// ListUsers handles greeter.listUsers.
 	ListUsers func(context.Context, ListUsersRequest) ([]User, error)
 	// Ping handles greeter.ping.
 	Ping func(context.Context) error
+	// SaveGreeting handles greeter.saveGreeting.
+	SaveGreeting func(context.Context, SaveGreetingRequest) (Greeting, error)
 }
 
 // RegisterHandlers registers every handler with server atomically. All fields must be non-nil.
@@ -712,8 +1038,10 @@ func RegisterHandlers(server *plug.Server, h Handlers) error {
 	}
 	return server.RegisterHandlers(
 		plugimpl.NewHandler(methodGetUser, h.GetUser, "GetUser"),
+		plugimpl.NewHandler(methodListGreetings, h.ListGreetings, "ListGreetings"),
 		plugimpl.NewHandler(methodListUsers, h.ListUsers, "ListUsers"),
 		plugimpl.NewHandler(methodPing, handlePing, "Ping"),
+		plugimpl.NewHandler(methodSaveGreeting, h.SaveGreeting, "SaveGreeting"),
 	)
 }
 
@@ -744,6 +1072,11 @@ func (c *Client) GetUser(ctx context.Context, req GetUserRequest) (User, error) 
 	return c.raw.Call(ctx, methodGetUser, req)
 }
 
+// ListGreetings returns a page of greetings.
+func (c *Client) ListGreetings(ctx context.Context, req ListGreetingsRequest) (Page[Greeting], error) {
+	return c.raw.Call(ctx, methodListGreetings, req)
+}
+
 // ListUsers lists at most the requested number of users.
 func (c *Client) ListUsers(ctx context.Context, req ListUsersRequest) ([]User, error) {
 	return c.raw.Call(ctx, methodListUsers, req)
@@ -753,6 +1086,11 @@ func (c *Client) ListUsers(ctx context.Context, req ListUsersRequest) ([]User, e
 func (c *Client) Ping(ctx context.Context) error {
 	_, err := c.raw.Call(ctx, methodPing, plugimpl.Void{})
 	return err
+}
+
+// SaveGreeting stores localized greeting text.
+func (c *Client) SaveGreeting(ctx context.Context, req SaveGreetingRequest) (Greeting, error) {
+	return c.raw.Call(ctx, methodSaveGreeting, req)
 }
 
 // HTTPRoutes returns every HTTP binding declared by the schema.
@@ -766,6 +1104,10 @@ func HTTPRoutes(server *plug.Server) []plughttp.Route {
 			Verb: "POST",
 			Path: "/v1/get-user",
 		}, decodeGetUserHTTP),
+		plughttp.NewRoute(server, methodListGreetings, plughttp.Binding{
+			Verb: "GET",
+			Path: "/v1/greetings",
+		}, decodeListGreetingsHTTP),
 		plughttp.NewRoute(server, methodListUsers, plughttp.Binding{
 			Verb: "GET",
 			Path: "/v1/users",
@@ -774,5 +1116,9 @@ func HTTPRoutes(server *plug.Server) []plughttp.Route {
 			Verb: "GET",
 			Path: "/healthz",
 		}, nil),
+		plughttp.NewRoute(server, methodSaveGreeting, plughttp.Binding{
+			Verb: "POST",
+			Path: "/v1/greetings",
+		}, decodeSaveGreetingHTTP),
 	}
 }

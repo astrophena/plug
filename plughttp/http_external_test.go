@@ -302,8 +302,14 @@ func service(t *testing.T, opts plug.ServerOptions) *plug.Server {
 				},
 			}, nil
 		},
+		ListGreetings: func(context.Context, greeter.ListGreetingsRequest) (greeter.Page[greeter.Greeting], error) {
+			return greeter.Page[greeter.Greeting]{}, nil
+		},
 		ListUsers: func(context.Context, greeter.ListUsersRequest) ([]greeter.User, error) { return nil, nil },
 		Ping:      func(context.Context) error { return nil },
+		SaveGreeting: func(context.Context, greeter.SaveGreetingRequest) (greeter.Greeting, error) {
+			return greeter.Greeting{}, nil
+		},
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -293,6 +293,17 @@ func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 				Email: plug.Some("alice@example.test"),
 			}, nil
 		},
+		ListGreetings: func(context.Context, greeter.ListGreetingsRequest) (greeter.Page[greeter.Greeting], error) {
+			calls.Add(1)
+			return greeter.Page[greeter.Greeting]{
+				Items: []greeter.Greeting{
+					{
+						ID:           "hello",
+						Translations: map[string]string{"en": "Hello", "es": "Hola"},
+					},
+				},
+			}, nil
+		},
 		ListUsers: func(ctx context.Context, req greeter.ListUsersRequest) ([]greeter.User, error) {
 			calls.Add(1)
 			return []greeter.User{
@@ -310,6 +321,13 @@ func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 						Level: 2,
 					},
 				},
+			}, nil
+		},
+		SaveGreeting: func(_ context.Context, req greeter.SaveGreetingRequest) (greeter.Greeting, error) {
+			calls.Add(1)
+			return greeter.Greeting{
+				ID:           req.ID,
+				Translations: req.Translations,
 			}, nil
 		},
 	}); err != nil {

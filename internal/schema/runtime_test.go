@@ -5,7 +5,6 @@
 package schema
 
 import (
-	"os"
 	"testing"
 
 	"go.astrophena.name/base/testutil"
@@ -13,12 +12,10 @@ import (
 )
 
 func TestRuntimeSchema(t *testing.T) {
-	src, err := os.ReadFile("../../example/greeter/schema.plug")
+	s, err := ParseFile("../../example/greeter/schema.plug")
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	s := mustParse(t, string(src))
 	testutil.AssertEqual(t, RuntimeSchema(s), greeter.Schema)
 }
 

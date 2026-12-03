@@ -48,8 +48,10 @@ Builtins:
 
 Methods:
   greeter.getUser
+  greeter.listGreetings
   greeter.listUsers
   greeter.ping
+  greeter.saveGreeting
 
 -- age --
     age(timestamp)

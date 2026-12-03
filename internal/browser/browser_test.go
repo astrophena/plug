@@ -50,7 +50,7 @@ func TestBrowser(t *testing.T) {
 				"Data model",
 				"user.read",
 				`type="search" id="browser-filter" data-browser-filter`,
-				`<span class="badge">4 HTTP routes</span>`,
+				`<span class="badge">6 HTTP routes</span>`,
 				`<li><span class="verb">GET</span><code>/v1/users/{id}</code></li>`,
 				icon,
 				css,

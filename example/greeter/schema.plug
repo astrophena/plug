@@ -9,6 +9,8 @@ permission user.read
 // Data model groups types used by the greeter API.
 category "Data model"
 
+use "./common.plug"::{Cursor, Page}
+
 // UserID identifies a user.
 type UserID = i64
 
@@ -37,6 +39,16 @@ user
   // email is the user's email address, if set.
   email: string?
 = User
+
+// greeting is a localized greeting message.
+greeting
+  // id is the greeting ID.
+  id: string
+  // translations maps language codes to greeting text.
+  translations: map<string, string>
+  // createdAt is when the greeting was recorded.
+  createdAt: time
+= Greeting
 
 // LookupError is returned when a user lookup fails.
 type LookupError
@@ -86,6 +98,27 @@ greeter.listUsers
 -> list<User>
   requires user.read
   http GET "/v1/users"
+
+// Greetings groups localized greeting operations.
+category "Greetings"
+
+// greeter.listGreetings returns a page of greetings.
+greeter.listGreetings
+  // cursor continues a previous listing.
+  cursor: Cursor?
+-> Page<Greeting>
+  public
+  http GET "/v1/greetings"
+
+// greeter.saveGreeting stores localized greeting text.
+greeter.saveGreeting
+  // id is the greeting ID.
+  id: string
+  // translations maps language codes to greeting text.
+  translations: map<string, string>
+-> Greeting
+  requires user.read
+  http POST "/v1/greetings"
 
 // Service groups health checks.
 category "Service"

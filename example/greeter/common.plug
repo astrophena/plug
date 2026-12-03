@@ -1,0 +1,13 @@
+// common defines shared pagination types.
+package common version 1
+
+// Cursor identifies a position in a paginated list.
+type Cursor = string
+
+// page holds a page of items and an optional cursor.
+page
+  // items are the elements in this page.
+  items: list<T>
+  // nextCursor is the cursor for the next page, if any.
+  nextCursor: Cursor?
+= Page<T>
