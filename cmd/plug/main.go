@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"strings"
 
 	"go.astrophena.name/base/cli"
@@ -89,11 +88,7 @@ func runLint(args []string) error {
 }
 
 func readSchema(path string) (*schema.Schema, error) {
-	source, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read schema: %w", err)
-	}
-	return schema.Parse(path, source)
+	return schema.ParseFile(path)
 }
 
 func runInspect(ctx context.Context, args []string, stdout io.Writer) error {

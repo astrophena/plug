@@ -382,7 +382,7 @@ func indexPage(page page) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 31, "</div></section><details class=\"reference-details\"><summary>Schema notation</summary><dl class=\"syntax-list\"><div><dt><code>name: T</code></dt><dd>A required field.</dd></div><div><dt><code>T?</code></dt><dd>An optional value. <code>list&lt;T&gt;</code> is a list.</dd></div><div><dt><code>-&gt; T</code></dt><dd>The result. <code>void</code> has no value.</dd></div><div><dt><code>throws E</code></dt><dd>A declared error.</dd></div><div><dt><code>requires p</code></dt><dd>The required permission. <code>public</code> requires none.</dd></div><div><dt><code>http VERB \"/path\"</code></dt><dd>An HTTP route for the method.</dd></div></dl><p><a href=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 31, "</div></section><details class=\"reference-details\"><summary>Schema notation</summary><dl class=\"syntax-list\"><div><dt><code>name: T</code></dt><dd>A required field.</dd></div><div><dt><code>T?</code></dt><dd>An optional value. <code>list&lt;T&gt;</code> is a list and <code>map&lt;K, V&gt;</code> is a map.</dd></div><div><dt><code>-&gt; T</code></dt><dd>The result. <code>void</code> has no value.</dd></div><div><dt><code>throws E</code></dt><dd>A declared error.</dd></div><div><dt><code>requires p</code></dt><dd>The required permission. <code>public</code> requires none.</dd></div><div><dt><code>http VERB \"/path\"</code></dt><dd>An HTTP route for the method.</dd></div></dl><p><a href=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -975,9 +975,9 @@ func typeGrid(page page, types []typeDoc) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var45 string
-			templ_7745c5c3_Var45, templ_7745c5c3_Err = templ.JoinStringErrs(typ.Name)
+			templ_7745c5c3_Var45, templ_7745c5c3_Err = templ.JoinStringErrs(typeDisplayName(typ.Type))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `browser.templ`, Line: 225, Col: 50}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `browser.templ`, Line: 225, Col: 67}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var45))
 			if templ_7745c5c3_Err != nil {
@@ -1528,9 +1528,9 @@ func typePage(page page, typ typeDoc) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var69 string
-			templ_7745c5c3_Var69, templ_7745c5c3_Err = templ.JoinStringErrs(typ.Name)
+			templ_7745c5c3_Var69, templ_7745c5c3_Err = templ.JoinStringErrs(typeDisplayName(typ.Type))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `browser.templ`, Line: 368, Col: 16}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `browser.templ`, Line: 368, Col: 33}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var69))
 			if templ_7745c5c3_Err != nil {

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"go.astrophena.name/plug"
+	"go.astrophena.name/plug/plugimpl"
 )
 
 type httpExample struct {
@@ -177,6 +178,8 @@ func (b *browser) exampleText(expr plug.TypeExpr) string {
 		return "1.5"
 	case "i32", "i64", "u32", "u64":
 		return "1"
+	case "time":
+		return "2026-01-02T03:04:05Z"
 	default:
 		return "example"
 	}
@@ -248,6 +251,20 @@ func (b *browser) exampleValue(expr plug.TypeExpr) any {
 		}
 		return []any{element}
 	}
+	if expr.Kind == plug.TypeExprMap {
+		key := "example"
+		if expr.Key != nil {
+			key = b.exampleText(*expr.Key)
+		}
+		var val any = "example"
+		if expr.Value != nil {
+			val = b.exampleValue(*expr.Value)
+		}
+		return jsonObject{{Name: key, Value: val}}
+	}
+	if expr.Kind == plug.TypeExprTypeParam {
+		return "example"
+	}
 	switch expr.Name {
 	case "bool":
 		return true
@@ -259,6 +276,8 @@ func (b *browser) exampleValue(expr plug.TypeExpr) any {
 		return 1
 	case "string":
 		return "example"
+	case "time":
+		return "2026-01-02T03:04:05Z"
 	case "void":
 		return nil
 	}
@@ -276,6 +295,7 @@ func (b *browser) exampleValue(expr plug.TypeExpr) any {
 	if len(typ.Constructors) == 0 {
 		return jsonObject{}
 	}
+	env := plugimpl.TypeParamEnv(&typ.Type, expr.TypeArgs)
 	constructor := typ.Constructors[0]
 	value := make(jsonObject, 0, len(constructor.Fields)+1)
 	if typ.Kind == plug.TypeSum {
@@ -290,7 +310,7 @@ func (b *browser) exampleValue(expr plug.TypeExpr) any {
 		}
 		value = append(value, jsonField{
 			Name:  field.Name,
-			Value: b.exampleValue(field.Type),
+			Value: b.exampleValue(plugimpl.SubstituteTypeExpr(field.Type, env)),
 		})
 	}
 	return value

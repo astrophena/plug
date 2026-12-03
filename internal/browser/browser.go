@@ -390,6 +390,13 @@ type declaration struct {
 	Fields        []plug.Field
 }
 
+func typeDisplayName(typ plug.Type) string {
+	if len(typ.TypeParams) == 0 {
+		return typ.Name
+	}
+	return typ.Name + "<" + strings.Join(typ.TypeParams, ", ") + ">"
+}
+
 func typeDeclarations(typ plug.Type) []declaration {
 	if typ.Kind == plug.TypeNewtype {
 		return []declaration{
@@ -398,6 +405,7 @@ func typeDeclarations(typ plug.Type) []declaration {
 			},
 		}
 	}
+	resultName := typeDisplayName(typ)
 	result := make([]declaration, 0, len(typ.Constructors))
 	for _, constructor := range typ.Constructors {
 		var source strings.Builder
@@ -409,7 +417,7 @@ func typeDeclarations(typ plug.Type) []declaration {
 			source.WriteString(field.Type.String())
 		}
 		source.WriteString("\n= ")
-		source.WriteString(typ.Name)
+		source.WriteString(resultName)
 		if constructor.HTTPStatus != 0 {
 			source.WriteString(" httpStatus ")
 			source.WriteString(strconv.Itoa(constructor.HTTPStatus))
@@ -486,10 +494,21 @@ func usesType(fields []plug.Field, name string) bool {
 func hexID(value uint32) string { return fmt.Sprintf("0x%08x", value) }
 
 func typeReferences(typ plug.TypeExpr, name string) bool {
-	if typ.Kind == plug.TypeExprList && typ.Element != nil {
-		return typeReferences(*typ.Element, name)
+	switch typ.Kind {
+	case plug.TypeExprList:
+		return typ.Element != nil && typeReferences(*typ.Element, name)
+	case plug.TypeExprMap:
+		return (typ.Key != nil && typeReferences(*typ.Key, name)) ||
+			(typ.Value != nil && typeReferences(*typ.Value, name))
+	case plug.TypeExprNamed:
+		if typ.Name == name {
+			return true
+		}
+		return slices.ContainsFunc(typ.TypeArgs, func(arg plug.TypeExpr) bool {
+			return typeReferences(arg, name)
+		})
 	}
-	return typ.Kind == plug.TypeExprNamed && typ.Name == name
+	return false
 }
 
 //go:embed static

@@ -339,6 +339,62 @@ func TestDocumentation(t *testing.T) {
 	}
 }
 
+func TestBrowserGenericsMapTime(t *testing.T) {
+	s, err := schema.Parse("test.plug", []byte(`
+// Service with generics, maps, and time.
+package demo version 1
+
+// Page holds items.
+page
+  // items holds elements.
+  items: list<T>
+= Page<T>
+
+// Entry holds a timestamp and tags.
+entry
+  // at is the timestamp.
+  at: time
+  // tags holds string tags.
+  tags: map<string, i32>
+= Entry
+
+// demo.listEntries returns a page of entries.
+demo.listEntries
+  // since filters by time.
+  since: time?
+-> Page<Entry>
+  public
+  http GET "/entries"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := schema.RuntimeSchema(s)
+	b := newBrowser(t, &rt, "")
+
+	w := b.serve(t, httptest.NewRequest(http.MethodGet, "/types/Page", nil))
+	testutil.AssertEqual(t, w.Code, http.StatusOK)
+	for _, want := range []string{"<h1>Page&lt;T&gt;</h1>", `<span class="primitive">list</span>`, "demo.listEntries"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("/types/Page missing %q", want)
+		}
+	}
+
+	w = b.serve(t, httptest.NewRequest(http.MethodGet, "/methods/demo.listEntries", nil))
+	testutil.AssertEqual(t, w.Code, http.StatusOK)
+	for _, want := range []string{"2026-01-02T03:04:05Z", "tags", "&#34;example&#34;: 1"} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("/methods/demo.listEntries missing %q", want)
+		}
+	}
+
+	w = b.serve(t, httptest.NewRequest(http.MethodGet, "/index.md", nil))
+	testutil.AssertEqual(t, w.Code, http.StatusOK)
+	if !strings.Contains(w.Body.String(), "### `Page<T>` (record)") {
+		t.Errorf("/index.md missing generic heading")
+	}
+}
+
 func TestStaticFS(t *testing.T) {
 	app := fstest.MapFS{
 		"static/css/plug-schema.css": &fstest.MapFile{
@@ -380,11 +436,7 @@ type browserClient struct {
 
 func testSchema(t *testing.T) *plug.Schema {
 	t.Helper()
-	src, err := os.ReadFile("../../example/greeter/schema.plug")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := schema.Parse("greeter.plug", src)
+	s, err := schema.ParseFile("../../example/greeter/schema.plug")
 	if err != nil {
 		t.Fatal(err)
 	}

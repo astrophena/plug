@@ -37,7 +37,7 @@ var httpSections = []guideSection{
 		heading: "JSON values",
 		paragraphs: []string{
 			"Records use schema field names as JSON keys. A sum also has a `type` field containing its constructor name.",
-			"Encode bytes as a base64 string, using `\"\"` for empty bytes. An empty list is `[]`.",
+			"Encode `bytes` as a base64 string (using `\"\"` for empty bytes), `time` as an RFC 3339 string, `list<T>` as an array (`[]` when empty), and `map<K, V>` as an object (`{}` when empty).",
 			"Omit an optional field when its value is absent. JSON input also accepts `null` for an absent value.",
 		},
 	},
@@ -222,7 +222,7 @@ func (b *browser) markdownMethod(sb *strings.Builder, m method, origin string) {
 func (b *browser) markdownType(sb *strings.Builder, typ typeDoc) {
 	info := typ.Type
 	fmt.Fprintf(sb, "<a id=\"type-%s\"></a>\n\n", info.Name)
-	fmt.Fprintf(sb, "### `%s` (%s)\n\n", info.Name, typeKind(info))
+	fmt.Fprintf(sb, "### `%s` (%s)\n\n", typeDisplayName(info), typeKind(info))
 	if info.Documentation != "" {
 		fmt.Fprintf(sb, "%s\n\n", b.docMarkdown(info.Documentation))
 	}

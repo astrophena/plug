@@ -25,7 +25,8 @@ String/byte lengths, list counts, and record/sum body lengths are `u32` values e
 ## Schema identity
 
 All identity text is UTF-8 with single ASCII spaces.
-Type expressions have no spaces (`User`, `list<User>`, `string?`) and keep named types unexpanded.
+Type expressions have no spaces (`User`, `list<User>`, `map<string,User>`, `Page<User>`, `string?`) and keep named types unexpanded.
+Parameterized constructors include their type parameter list on the result type (`pkg.page items:list<T> = Page<T>`).
 
 ### Compatibility family
 
@@ -212,9 +213,11 @@ Request 1 (`greeting.greet(name: "Ada")`) and response (`"Hello, Ada!"`):
 | `f64`        | Eight-byte IEEE 754 binary64, little-endian                |
 | `string`     | Byte length as `uvarint`, then valid UTF-8                 |
 | `bytes`      | Byte length as `uvarint`, then bytes                       |
+| `time`       | Signed Unix seconds (`varint`), then nanoseconds (`uvarint`, `0`–`999999999`), UTC |
 | `void`       | Empty                                                      |
 | `T?`         | Boolean presence byte, then `T` when present               |
 | `list<T>`    | Element count as `uvarint`, then each element              |
+| `map<K, V>`  | Entry count as `uvarint`, then each `K` and `V` pair (duplicate keys are invalid) |
 | Newtype      | Underlying scalar                                          |
 | Record       | Body length as `uvarint`, then fields                      |
 | Sum          | Constructor `u32le`, body length as `uvarint`, then fields |

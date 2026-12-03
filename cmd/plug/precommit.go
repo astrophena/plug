@@ -185,12 +185,9 @@ func checkStaged(ctx context.Context, dir string, item stagedSchema) []string {
 		return []string{"schema file was deleted"}
 	}
 
-	data, err := gitShow(ctx, dir, ":"+item.path)
-	if err != nil {
-		return []string{fmt.Sprintf("read staged index: %v", err)}
-	}
-
-	newer, err := schema.Parse(item.path, data)
+	newer, err := schema.ParseWithLoader(item.path, func(p string) ([]byte, error) {
+		return gitShow(ctx, dir, ":"+p)
+	})
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -209,12 +206,17 @@ func checkStaged(ctx context.Context, dir string, item stagedSchema) []string {
 		path = item.oldPath
 	}
 
-	data, err = gitShow(ctx, dir, "HEAD:"+path)
+	data, err := gitShow(ctx, dir, "HEAD:"+path)
 	if err != nil || len(data) == 0 {
 		return issues
 	}
 
-	older, err := schema.Parse(path, data)
+	older, err := schema.ParseWithLoader(path, func(p string) ([]byte, error) {
+		if p == path {
+			return data, nil
+		}
+		return gitShow(ctx, dir, "HEAD:"+p)
+	})
 	if err != nil {
 		return append(issues, fmt.Sprintf("parse HEAD schema %s: %v", path, err))
 	}

@@ -72,7 +72,7 @@ templ indexPage(page page) {
 			<summary>Schema notation</summary>
 			<dl class="syntax-list">
 				<div><dt><code>name: T</code></dt><dd>A required field.</dd></div>
-				<div><dt><code>T?</code></dt><dd>An optional value. <code>list&lt;T&gt;</code> is a list.</dd></div>
+				<div><dt><code>T?</code></dt><dd>An optional value. <code>list&lt;T&gt;</code> is a list and <code>map&lt;K, V&gt;</code> is a map.</dd></div>
 				<div><dt><code>-&gt; T</code></dt><dd>The result. <code>void</code> has no value.</dd></div>
 				<div><dt><code>throws E</code></dt><dd>A declared error.</dd></div>
 				<div><dt><code>requires p</code></dt><dd>The required permission. <code>public</code> requires none.</dd></div>
@@ -222,7 +222,7 @@ templ typeGrid(page page, types []typeDoc) {
 		for _, typ := range types {
 			<article class="list-item" data-filter-item>
 				<div class="list-item-title">
-					<a href={ page.typeURL(typ.Name) }>{ typ.Name }</a>
+					<a href={ page.typeURL(typ.Name) }>{ typeDisplayName(typ.Type) }</a>
 					<span class="kind">{ typeKind(typ.Type) }</span>
 				</div>
 				if typ.Documentation != "" {
@@ -365,7 +365,7 @@ templ methodPage(page page, method method) {
 templ typePage(page page, typ typeDoc) {
 	@layout(page) {
 		<div class="eyebrow">{ typeKind(typ.Type) }</div>
-		<h1>{ typ.Name }</h1>
+		<h1>{ typeDisplayName(typ.Type) }</h1>
 		if typ.Documentation != "" {
 			<div class="lead">
 				@docComment(page, typ.Documentation)

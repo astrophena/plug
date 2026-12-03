@@ -89,7 +89,7 @@ Clients escape each wildcard segment separately and escape ordinary `{name}` val
 
 For `GET` and `DELETE`, fields come from the path and query and must be scalars, scalar newtypes, or lists of them.
 Repeat query parameters for lists and omit absent optional values.
-Scalar parameters take a single value: base64 (standard padded) for `bytes`, decimal for integers, and `true`/`false` for `bool`.
+Scalar parameters take a single value: base64 (standard padded) for `bytes`, RFC 3339 (`time.RFC3339Nano`) for `time`, decimal for integers, and `true`/`false` for `bool`.
 
 Other verbs accept a JSON object (an empty body sets no fields).
 Query values override body fields, and path values override both.
@@ -112,7 +112,9 @@ Records use schema field names as keys; sums add `"type"` with the constructor n
 | Integers, `f64`        | Number                                                     |
 | Newtype                | Underlying scalar                                          |
 | `bytes`                | Base64 string; empty or nil uses `""`                      |
+| `time`                 | UTC RFC 3339 string with optional fractional seconds       |
 | `list<T>`              | Array; empty or nil uses `[]`, including nested lists      |
+| `map<K, V>`            | Object with stringified keys; empty or nil uses `{}`       |
 | Absent optional field  | Omitted; omission or `null` on input means absence         |
 | Present optional value | Contained value, including `0`, `false`, `""`, and `[]`    |
 

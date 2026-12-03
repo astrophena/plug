@@ -24,7 +24,7 @@ Names use ASCII letters, digits, and `_`, starting with a letter or `_`.
 Method and permission names have two parts separated by `.` with no whitespace (`directory.getUser`, `user.read`).
 Referenced types and permissions must be declared.
 
-`http`, `httpStatus`, `list`, `package`, `permission`, `public`, `requires`, `throws`, `type`, and `version`
+`http`, `httpStatus`, `list`, `map`, `package`, `permission`, `public`, `requires`, `throws`, `type`, `use`, and `version`
 are reserved in declarations and fields (package names may still use them).
 
 `plug` validates Go binding names for every schema (including TypeScript and JSON output):
@@ -46,27 +46,33 @@ Go names do not affect the wire format.
 | `u32`    | Unsigned 32-bit integer |
 | `u64`    | Unsigned 64-bit integer |
 | `string` | UTF-8 string            |
+| `time`   | UTC instant             |
 | `void`   | No response value       |
 | `raw`    | Connection takeover     |
 
 `void` and `raw` are valid only as non-optional method responses; `raw` methods cannot have HTTP bindings.
 
-### Lists and optional values
+### Lists, maps, and optional values
 
 `list<T>` is an ordered list of `T`.
 Lists may be nested, but elements cannot be optional; use `list<T>?` for an optional list.
+
+`map<K, V>` maps keys of type `K` to values of type `V`.
+`K` must be `string`, `i32`, `i64`, `u32`, `u64`, a newtype of one, or a type parameter instantiated with one.
+Keys and values cannot be optional; use `map<K, V>?` for an optional map.
 
 `T?` is an optional value.
 Required fields must precede optional fields in every constructor and request so newer schemas can append optional fields that older peers ignore.
 
 ```plug
 labels: list<string>
+tags: map<string, string>
 email: string?
 ```
 
 ### Newtypes
 
-A newtype wraps a scalar primitive (`bool`, `bytes`, `f64`, `i32`, `i64`, `string`, `u32`, or `u64`) as a distinct type:
+A newtype wraps a scalar primitive (`bool`, `bytes`, `f64`, `i32`, `i64`, `string`, `u32`, or `u64`; `time` is not allowed as a newtype base) as a distinct type:
 
 ```plug
 // UserID identifies a user.
@@ -75,7 +81,7 @@ type UserID = i64
 
 Type names cannot shadow primitives.
 
-### Records and sums
+### Records, sums, and type parameters
 
 A constructor lists fields and a result type.
 One constructor for a result type defines a record; two or more define a sum:
@@ -94,9 +100,44 @@ admin level: u32 = Role
 guest = Role
 ```
 
+Records and sums may declare one or more type parameters on the result type (and matching optional `type` declaration):
+
+```plug
+// page holds a page of items and an optional cursor.
+page
+  items: list<T>
+  next: Cursor?
+= Page<T>
+
+// Result holds a value or an error detail.
+type Result<T, E>
+
+ok value: T = Result<T, E>
+err detail: E = Result<T, E>
+```
+
+All constructors of a parameterized type must declare the same type parameter list, every parameter must be referenced by at least one constructor, and type arguments cannot be optional (`Page<User?>` is invalid).
+Declared `throws` error types cannot have type parameters.
+In Go, parameterized types generate Go generic types (`Page[T any]`, `Dict[K comparable, V any]`).
+
 An optional `type Role` declaration documents the result type, requires at least one constructor, and does not affect encoding.
 Constructor names are unique across the schema; field names are unique within their constructor or request.
 Recursive types (direct or indirect) are not allowed.
+
+## Imports
+
+`use` imports types and constructors (never methods, permissions, or categories) from another `.plug` file using a relative path:
+
+```plug
+use "../common/pagination.plug"::{Cursor, Page}
+use "../common/errors.plug"::{notFound, invalidArgument}
+use "../common/types.plug"::*
+```
+
+Importing a result type pulls in its `type` declaration (unless declared locally) and all its constructors; importing an individual constructor pulls in that constructor and its result type.
+Referenced types are imported transitively, and the importing schema may add local constructors to an imported sum type.
+Imports are flattened into the importing schema so generated bindings and remote inspection remain self-contained.
+Type-only shared schemas (with no methods) skip unused-type warnings in `plug lint`.
 
 ## Permissions and methods
 
@@ -196,16 +237,18 @@ Strings use Go double-quoted syntax without unescaped newlines.
 ```ebnf
 Schema          = Documentation PackageDecl {Documentation Declaration} .
 PackageDecl     = 'package' name ['version' number] [';'] .
-Declaration     = PermissionDecl | NewtypeDecl | TypeDecl | ConstructorDecl | CategoryDecl | MethodDecl .
+Declaration     = UseDecl | PermissionDecl | NewtypeDecl | TypeDecl | ConstructorDecl | CategoryDecl | MethodDecl .
+UseDecl         = 'use' string '::' ( '*' | name | '{' name { ',' name } [ ',' ] '}' ) [';'] .
 PermissionDecl  = 'permission' qualifiedName [';'] .
 NewtypeDecl     = 'type' name '=' scalar [';'] .
-TypeDecl        = 'type' name [';'] .
+TypeDecl        = 'type' name [ TypeParamList ] [';'] .
+TypeParamList   = '<' name { ',' name } '>' .
 CategoryDecl    = 'category' string [';'] .
-ConstructorDecl = name {Documentation Field} '=' name ['httpStatus' number] [';'] .
+ConstructorDecl = name {Documentation Field} '=' name [ TypeParamList ] ['httpStatus' number] [';'] .
 MethodDecl      = qualifiedName {Documentation Field} '->' Type ['throws' name] {MethodClause} [';'] .
 MethodClause    = 'public' | 'requires' qualifiedName | 'http' httpVerb string .
 Field           = name ':' Type .
-Type            = (scalar | name | 'list' '<' Type '>') ['?'] .
+Type            = (scalar | name [ '<' Type { ',' Type } '>' ] | 'list' '<' Type '>' | 'map' '<' Type ',' Type '>') ['?'] .
 httpVerb        = 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT' .
 ```
 

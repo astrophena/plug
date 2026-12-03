@@ -23,8 +23,8 @@ Failed calls are never retried automatically.
 
 ## Expressions
 
-PlugScript has strings (`"hello"`), booleans, arbitrary-precision integers, floats, `nil` (alias `null`), lists (`[1, 2]`), and records (`{name: "Ada"}`).
-Index lists from 0 (`xs[0]`) and read record fields with `.name` or `["name"]`.
+PlugScript has strings (`"hello"`), booleans, arbitrary-precision integers, floats, timestamps (`time("2026-01-02T03:04:05Z")`, `now()`), `nil` (alias `null`), lists (`[1, 2]`), maps (`{"a": 1}`, `{1: "one"}`), and records (`{name: "Ada"}`).
+Index lists from 0 (`xs[0]`), maps by key (`m["a"]`, `m[1]`), and read record fields with `.name` or `["name"]`.
 Arithmetic (`+ - * / %`), comparisons (`== != < <= > >=`), short-circuiting booleans (`&& || !`), and `//` or `/* ... */` comments work as usual.
 
 ## Bindings and functions

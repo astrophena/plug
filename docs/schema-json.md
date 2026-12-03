@@ -7,7 +7,7 @@ $ go tool plug generate -json -o greeting.json greeting/schema.plug
 ```
 
 Output is UTF-8 JSON with two-space indentation, a trailing newline, and `snake_case` keys.
-All listed properties are always present (`[]` for empty arrays); only `name` and `element` on type expressions are conditional.
+All listed properties are always present (`[]` for empty arrays); `type_params` on types and `name`, `element`, `key`, `value`, and `type_args` on type expressions are conditional.
 Check `format_version` and `protocol_version` before reading, and ignore unknown properties within a supported `format_version`.
 
 ## Service object
@@ -33,20 +33,21 @@ Documentation uses normalized [Go doc syntax](schema.md#documentation-and-lintin
 
 ## Types and fields
 
-| Property        | Type    | Meaning                                   |
-| --------------- | ------- | ----------------------------------------- |
-| `name`          | string  | Type name                                 |
-| `documentation` | string  | Type doc, or `""`                         |
-| `kind`          | string  | `"newtype"`, `"record"`, or `"sum"`       |
-| `underlying`    | string  | Base scalar for a newtype; otherwise `""` |
-| `error`         | boolean | `true` for declared error types           |
-| `constructors`  | array   | Constructor objects (`[]` for a newtype)  |
+| Property        | Type    | Meaning                                        |
+| --------------- | ------- | ---------------------------------------------- |
+| `name`          | string  | Type name                                      |
+| `type_params`   | array   | Type parameter names (omitted when non-generic) |
+| `documentation` | string  | Type doc, or `""`                              |
+| `kind`          | string  | `"newtype"`, `"record"`, or `"sum"`            |
+| `underlying`    | string  | Base scalar for a newtype; otherwise `""`      |
+| `error`         | boolean | `true` for declared error types                |
+| `constructors`  | array   | Constructor objects (`[]` for a newtype)       |
 
 Each constructor has `name`, `documentation`, `id`, `fields`, and `http_status` (`0` when unset; [HTTP](http.md#responses-and-errors) defaults to 400).
 Each field has `name`, `documentation`, and `type`.
 
 Every type expression has `kind` and `optional`:
-`"primitive"` and `"named"` include `name`; `"list"` includes `element`.
+`"primitive"` and `"type_param"` include `name`; `"named"` includes `name` and optional `type_args`; `"list"` includes `element`; `"map"` includes `key` and `value`.
 For example, `list<User>?`:
 
 ```json

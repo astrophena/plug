@@ -374,3 +374,76 @@ func git(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }
+
+func TestPreCommitWithUseImports(t *testing.T) {
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+
+	if err := os.MkdirAll(filepath.Join(dir, "common"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "svc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	commonV1 := `// Shared errors.
+package common version 1
+
+// APIError is an application error.
+type APIError
+
+// notFound reports a missing resource.
+notFound
+  // id identifies the resource.
+  id: string
+= APIError httpStatus 404
+`
+	svcV1 := `// Service schema.
+package svc version 1
+
+use "../common/errors.plug"::APIError
+
+// svc.get fetches a resource.
+svc.get
+  // id identifies the resource.
+  id: string
+-> string
+  throws APIError
+  public
+`
+	if err := os.WriteFile(filepath.Join(dir, "common/errors.plug"), []byte(commonV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "svc/schema.plug"), []byte(svcV1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "common/errors.plug", "svc/schema.plug")
+	git(t, dir, "commit", "-m", "initial")
+
+	var stderr bytes.Buffer
+	if err := runApp(t.Context(), []string{"pre-commit", "-dir", dir, "-no-color"}, io.Discard, &stderr); err != nil {
+		t.Fatalf("clean pre-commit failed: %v\n%s", err, stderr.String())
+	}
+
+	// Breaking change in common/errors.plug must be caught on svc/schema.plug too.
+	commonBroken := `// Shared errors.
+package common version 1
+
+// APIError is an application error.
+type APIError
+
+// notFound reports a missing resource.
+notFound
+  // id identifies the resource.
+  id: i64
+= APIError httpStatus 404
+`
+	if err := os.WriteFile(filepath.Join(dir, "common/errors.plug"), []byte(commonBroken), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "common/errors.plug")
+	stderr.Reset()
+	if err := runApp(t.Context(), []string{"pre-commit", "-dir", dir, "-no-color"}, io.Discard, &stderr); err == nil {
+		t.Fatalf("expected pre-commit to catch breaking change in imported file\n%s", stderr.String())
+	}
+}
