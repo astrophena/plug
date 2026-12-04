@@ -43,6 +43,7 @@ Documentation uses normalized [Go doc syntax](schema.md#documentation-and-lintin
 | `error`         | boolean | `true` for declared error types                |
 | `constructors`  | array   | Constructor objects (`[]` for a newtype)       |
 
+In a schema with no methods, a constructor with `httpStatus` marks its type as an error type.
 Each constructor has `name`, `documentation`, `id`, `fields`, and `http_status` (`0` when unset; [HTTP](http.md#responses-and-errors) defaults to 400).
 Each field has `name`, `documentation`, and `type`.
 

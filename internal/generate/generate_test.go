@@ -6,6 +6,7 @@ package generate
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"flag"
 	"os"
 	"testing"
@@ -60,6 +61,28 @@ func TestJSONEmpty(t *testing.T) {
 			t.Errorf("missing JSON field %s", want)
 		}
 	}
+}
+
+func TestJSONTypeOnlyErrors(t *testing.T) {
+	s := mustParse(t, `
+package shared
+notFound = LookupError httpStatus 404
+unavailable = LookupError
+type UserID = string
+`)
+	data, err := JSON(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var export jsonSchema
+	if err := json.Unmarshal(data, &export); err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]bool, len(export.Types))
+	for _, typ := range export.Types {
+		got[typ.Name] = typ.Error
+	}
+	testutil.AssertEqual(t, got, map[string]bool{"LookupError": true, "UserID": false})
 }
 
 func TestDocLines(t *testing.T) {

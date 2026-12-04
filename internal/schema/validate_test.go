@@ -44,6 +44,10 @@ func TestValidation(t *testing.T) {
 			`failed error: string = Failure; x.get -> void throws Failure`,
 			"generated Error method",
 		},
+		"sum JSON method": {
+			`first marshalJSON: string = Variant; second = Variant; x.get -> Variant http GET "/get"`,
+			`sum constructor field "marshalJSON" conflicts with the generated MarshalJSON method`,
+		},
 		"optional list element": {
 			`item labels: list<string?> = Item`,
 			"list elements cannot be optional",
@@ -204,6 +208,8 @@ func TestGoNames(t *testing.T) {
 		"raw Close":      `type Close = string; x.close -> raw`,
 		"type":           `type Value = string; x.value -> Value`,
 		"unused request": `type EchoRequest = string; x.echo -> EchoRequest`,
+		"native sum":     `first marshalJSON: string = Variant; second = Variant; x.get -> Variant`,
+		"HTTP record":    `item marshalJSON: string = Item; x.get -> Item http GET "/get"`,
 	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {

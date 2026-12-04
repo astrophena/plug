@@ -49,15 +49,35 @@ Set `plughttp.Options.Authenticate` or attach a principal with `plug.WithPrincip
 
 ### Generated clients
 
-Generate a standalone Go HTTP client (standard library only) in a separate package from the native bindings:
+Generate a standalone Go HTTP client (standard library only) in a separate directory from the native bindings:
 
 ```sh
+$ mkdir -p greetinghttp
 $ go tool plug generate -http-client -o greetinghttp/client.go greeting/schema.plug
 ```
 
+The generated package uses the schema's package name.
+Alias its import as `greetinghttp` in `cmd/client/main.go`.
+
 ```go
-c := greetinghttp.NewClient("http://127.0.0.1:8080")
-msg, err := c.Greet(ctx, greetinghttp.GreetRequest{Name: "Ada"})
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	greetinghttp "example.com/greeting/greetinghttp"
+)
+
+func main() {
+	c := greetinghttp.NewClient("http://127.0.0.1:8080")
+	msg, err := c.Greet(context.Background(), greetinghttp.GreetRequest{Name: "Ada"})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(msg)
+}
 ```
 
 `WithHTTPClient` and `WithHeader` configure its transport and default headers.
@@ -112,7 +132,7 @@ Records use schema field names as keys; sums add `"type"` with the constructor n
 | Integers, `f64`        | Number                                                     |
 | Newtype                | Underlying scalar                                          |
 | `bytes`                | Base64 string; empty or nil uses `""`                      |
-| `time`                 | UTC RFC 3339 string with optional fractional seconds       |
+| `time`                 | RFC 3339 string with optional fractional seconds and offsets |
 | `list<T>`              | Array; empty or nil uses `[]`, including nested lists      |
 | `map<K, V>`            | Object with stringified keys; empty or nil uses `{}`       |
 | Absent optional field  | Omitted; omission or `null` on input means absence         |
@@ -133,6 +153,8 @@ native Go bindings encode unknown wire constructors as `{"type":"unknown","const
 | Declared error        | `httpStatus` or 400 | `code`, `message`, `details` |
 
 In Go, a non-void response with an `HTTPStatus() int` method can choose a status from 200 through 599.
+Generated clients treat non-2xx statuses as errors.
+Use a 2xx status that allows a JSON body when returning a value to those clients.
 
 Declared errors put their constructor name in `code` and schema fields in `details`:
 
@@ -189,5 +211,5 @@ For raw streams over WebSocket and the byte-stream mapping, see the [protocol](p
 ## Schema browser
 
 `plughttp.NewBrowser` serves HTML reference pages and `/index.md`
-(see the [Go example](https://pkg.go.dev/go.astrophena.name/plug/plughttp#example-NewBrowser)).
+(see the [Go API](https://pkg.go.dev/go.astrophena.name/plug/plughttp#NewBrowser)).
 To preview a schema locally, run `go tool plug doc greeting/schema.plug`.

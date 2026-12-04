@@ -30,6 +30,7 @@ are reserved in declarations and fields (package names may still use them).
 `plug` validates Go binding names for every schema (including TypeScript and JSON output):
 names split at `_` and `.`, preserve common initialisms (`user_id` → `UserID`, `directory.getUser` → `GetUser`),
 and cannot collide within their Go scope or with generated package symbols.
+If the schema has an HTTP binding, a sum constructor field cannot generate the Go name `MarshalJSON`.
 Go names do not affect the wire format.
 
 ## Types
@@ -167,7 +168,8 @@ A method may declare multiple `http` bindings (see [HTTP](http.md)): servers exp
 HTTP clauses affect the schema fingerprint, not method IDs or native encoding.
 
 `throws` names a record or sum that cannot also be used in fields or successful responses.
-Only error constructors may declare `httpStatus` (400 through 599):
+Only error constructors may declare `httpStatus` (400 through 599).
+In a schema with no methods, `httpStatus` on a constructor marks its type as an error type.
 
 ```plug
 // notFound indicates that the user does not exist.
@@ -178,7 +180,7 @@ Declared errors are separate from protocol errors (authentication, authorization
 
 ## Categories
 
-A category groups the types and methods that follow it until the next category:
+A category groups the types and methods introduced after it and before the next category.
 
 ```plug
 // Users groups user operations.
@@ -186,9 +188,12 @@ category "Users"
 ```
 
 Categories organize documentation and do not affect IDs or fingerprints.
-Names must be nonempty with no surrounding whitespace, each category must contain at least one type or method,
-and all declarations of a type must be in the same category.
-Declarations before the first category are uncategorized.
+Names must be nonempty with no surrounding whitespace.
+Each category must contain at least one type or method.
+A type belongs to a category if any of its declarations or an explicit import places it there.
+Each type can belong to at most one category.
+Formatted schema source groups all declarations of a categorized type together.
+Methods before the first category and types with no category assignment are uncategorized.
 
 ## Documentation and linting
 
@@ -212,9 +217,11 @@ A compatible update may:
 - add a constructor to an existing sum; and
 - append optional fields to requests, records, sums, and declared errors.
 
-It must keep existing fields (names, types, order), method signatures (response, error, access, HTTP bindings),
-newtype bases, constructors, permissions, and error HTTP statuses unchanged.
-It cannot turn a record into a sum or add required fields.
+A compatible update keeps existing fields in the same order with the same names and types.
+It preserves method response types, error types, access rules, and existing HTTP bindings.
+It also preserves newtype bases, constructors, permissions, and error HTTP statuses.
+A record must stay a record, and new fields must be optional.
+Adding a binding that sorts first changes the route chosen by newly generated HTTP clients.
 Documentation and categories can change without affecting wire identity.
 
 Older clients can keep calling existing methods on a newer server; calling a method an older server lacks returns `Unimplemented`.

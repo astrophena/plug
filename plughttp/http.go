@@ -148,7 +148,8 @@ func responseStatus(response any) (int, error) {
 //
 // Non-void responses with an HTTPStatus() int method select the response status.
 // The status must be between 200 and 599.
-// Other responses use 200; void uses 204.
+// Generated clients require a 2xx status that allows a JSON body for a value.
+// The default is 200 for a value and 204 for void.
 func New(server *plug.Server, routes []Route, opts Options) (http.Handler, error) {
 	if opts.MaxBodyBytes < 0 {
 		return nil, errors.New("plughttp: MaxBodyBytes cannot be negative")

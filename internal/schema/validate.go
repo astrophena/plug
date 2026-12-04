@@ -30,22 +30,22 @@ func validate(s *Schema) error {
 	for _, name := range []string{"Schema", "Client", "Handlers", "NewClient", "RegisterHandlers"} {
 		goNames[name] = s.position
 	}
-	if slices.ContainsFunc(s.methods, func(m method) bool { return len(m.http) > 0 }) {
+	hasHTTP := slices.ContainsFunc(s.methods, func(m method) bool { return len(m.http) > 0 })
+	if hasHTTP {
 		goNames["HTTPRoutes"] = s.position
 	}
 
-	types, newtypes, groups, typeParams, err := validateTypes(s, goNames)
+	types, newtypes, groups, typeParams, err := validateTypes(s, goNames, hasHTTP)
 	if err != nil {
 		return err
 	}
-	errorTypes, err := validateMethods(s, permissions, types, newtypes, groups, typeParams, goNames)
-	if err != nil {
+	if err := validateMethods(s, permissions, types, newtypes, groups, typeParams, goNames); err != nil {
 		return err
 	}
 	if err := validateCategories(s); err != nil {
 		return err
 	}
-	if err := validateErrors(s, errorTypes); err != nil {
+	if err := validateErrors(s); err != nil {
 		return err
 	}
 	if err := rejectRecursiveTypes(groups); err != nil {
@@ -70,6 +70,7 @@ func validatePermissions(s *Schema) (map[string]Position, error) {
 func validateTypes(
 	s *Schema,
 	goNames map[string]Position,
+	hasHTTP bool,
 ) (map[string]Position, map[string]newtype, map[string][]constructor, map[string][]string, error) {
 	var (
 		types        = make(map[string]Position)
@@ -153,6 +154,11 @@ func validateTypes(
 			for _, c := range group {
 				if err := addUnique(goNames, names.Go(c.name), c.position, "generated Go declaration"); err != nil {
 					return nil, nil, nil, nil, err
+				}
+				for _, f := range c.fields {
+					if hasHTTP && names.Go(f.name) == "MarshalJSON" {
+						return nil, nil, nil, nil, diagnostic(f.position, "sum constructor field %q conflicts with the generated MarshalJSON method", f.name)
+					}
 				}
 			}
 		}
@@ -270,72 +276,70 @@ func validateMethods(
 	groups map[string][]constructor,
 	typeParams map[string][]string,
 	goNames map[string]Position,
-) (map[string]Position, error) {
+) error {
 	var (
 		methods      = make(map[string]Position, len(s.methods))
 		handlers     = make(map[string]Position, len(s.methods))
 		httpPatterns = make(map[string]Position)
-		errorTypes   = make(map[string]Position)
 		mux          http.ServeMux
 	)
 
 	for _, m := range s.methods {
 		if err := checkQualifiedName(m.name, m.position, "method"); err != nil {
-			return nil, err
+			return err
 		}
 		goName := names.GoMethod(m.name)
 		if goName == "Close" && !isRaw(m.response) {
-			return nil, diagnostic(m.position, "method %q conflicts with generated Client.Close", m.name)
+			return diagnostic(m.position, "method %q conflicts with generated Client.Close", m.name)
 		}
 		if err := addUnique(methods, m.name, m.position, "method"); err != nil {
-			return nil, err
+			return err
 		}
 		if err := addUnique(handlers, goName, m.position, "generated Go declaration"); err != nil {
-			return nil, err
+			return err
 		}
 		if isRaw(m.response) {
 			if err := addUnique(goNames, "Open"+goName, m.position, "generated Go declaration"); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		if len(m.fields) > 0 {
 			if err := addUnique(goNames, goName+"Request", m.position, "generated Go declaration"); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		if err := addUnique(goNames, "methodID"+goName, m.position, "generated Go declaration"); err != nil {
-			return nil, err
+			return err
 		}
 		if err := addUnique(goNames, "method"+goName, m.position, "generated Go declaration"); err != nil {
-			return nil, err
+			return err
 		}
 		if err := validateFields(m.fields); err != nil {
-			return nil, err
+			return err
 		}
 		for _, f := range m.fields {
 			if err := validateTypeRef(f.typ, f.position, false, types, newtypes, typeParams, nil); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		if err := validateTypeRef(m.response, m.position, true, types, newtypes, typeParams, nil); err != nil {
-			return nil, err
+			return err
 		}
 		if m.permission != "" {
 			if _, ok := permissions[m.permission]; !ok {
-				return nil, diagnostic(m.position, "method %q requires undeclared permission %q", m.name, m.permission)
+				return diagnostic(m.position, "method %q requires undeclared permission %q", m.name, m.permission)
 			}
 		}
 		if m.errorType != nil {
 			if m.errorType.optional || !m.errorType.isPlainName() || m.errorType.name == "" {
-				return nil, diagnostic(m.position, "method error must be a named constructor type")
+				return diagnostic(m.position, "method error must be a named constructor type")
 			}
 			if _, ok := groups[m.errorType.name]; !ok {
-				return nil, diagnostic(m.position, "method error %q is not a constructor type", m.errorType.name)
+				return diagnostic(m.position, "method error %q is not a constructor type", m.errorType.name)
 			}
 			if len(typeParams[m.errorType.name]) > 0 {
-				return nil, diagnostic(m.position, "method error %q cannot have type parameters", m.errorType.name)
+				return diagnostic(m.position, "method error %q cannot have type parameters", m.errorType.name)
 			}
-			errorTypes[m.errorType.name] = m.position
 		}
 		if len(m.http) == 0 {
 			continue
@@ -347,22 +351,22 @@ func validateMethods(
 		}
 		for _, binding := range m.http {
 			if isRaw(m.response) {
-				return nil, diagnostic(binding.position, "raw method %q cannot have an HTTP binding", m.name)
+				return diagnostic(binding.position, "raw method %q cannot have an HTTP binding", m.name)
 			}
 			if err := validateHTTPBinding(binding, m.fields, fields, newtypes); err != nil {
-				return nil, err
+				return err
 			}
 			pattern := binding.verb + " " + binding.path
 			if err := addUnique(httpPatterns, pattern, binding.position, "HTTP binding"); err != nil {
-				return nil, err
+				return err
 			}
 			if err := checkHTTPPattern(&mux, pattern); err != nil {
-				return nil, diagnostic(binding.position, "invalid HTTP binding: %v", err)
+				return diagnostic(binding.position, "invalid HTTP binding: %v", err)
 			}
 		}
 	}
 
-	return errorTypes, nil
+	return nil
 }
 
 func validateCategories(s *Schema) error {
@@ -387,20 +391,10 @@ func validateCategories(s *Schema) error {
 	return nil
 }
 
-func validateErrors(s *Schema, errorTypes map[string]Position) error {
-	// Type-only schemas have no methods; treat types with httpStatus
-	// constructors as error types.
-	if len(s.methods) == 0 {
-		for _, c := range s.constructors {
-			if c.httpStatus != 0 {
-				if _, ok := errorTypes[c.result]; !ok {
-					errorTypes[c.result] = c.position
-				}
-			}
-		}
-	}
+func validateErrors(s *Schema) error {
+	errorTypes := errorTypeNames(s)
 	for _, c := range s.constructors {
-		if _, ok := errorTypes[c.result]; ok {
+		if errorTypes[c.result] {
 			if len(c.typeParams) > 0 {
 				return diagnostic(c.position, "error type %q cannot have type parameters", c.result)
 			}
@@ -724,13 +718,11 @@ func rejectRecursiveTypes(groups map[string][]constructor) error {
 	return nil
 }
 
-func referencedName(ref typeRef, names map[string]Position) string {
+func referencedName(ref typeRef, names map[string]bool) string {
 	var found string
 	walkTypeRefNames(ref, func(name string) {
-		if found == "" {
-			if _, ok := names[name]; ok {
-				found = name
-			}
+		if found == "" && names[name] {
+			found = name
 		}
 	})
 	return found

@@ -26,8 +26,9 @@ type Limits struct {
 	// MaxFrameSize bounds the bytes following a frame length prefix.
 	MaxFrameSize uint32
 
-	// MaxListElements limits each encoded list
-	// and the total list elements decoded from a payload.
+	// MaxListElements limits the size of each encoded list or map.
+	// It also limits the combined count of list elements and map entries
+	// decoded from a payload.
 	MaxListElements uint32
 
 	// MaxDecodeBytes limits total requested allocation bytes per decoded payload.

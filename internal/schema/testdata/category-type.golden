@@ -1,0 +1,9 @@
+package catalog version 1
+
+category "Extras"
+
+type Entry
+
+basic = Entry
+
+extra = Entry

@@ -172,6 +172,14 @@ func runtimeTypeExpr(ref typeRef, params map[string]bool) plug.TypeExpr {
 
 func errorTypeNames(s *Schema) map[string]bool {
 	names := make(map[string]bool)
+	if len(s.methods) == 0 {
+		for _, c := range s.constructors {
+			if c.httpStatus != 0 {
+				names[c.result] = true
+			}
+		}
+		return names
+	}
 	for _, m := range s.methods {
 		if m.errorType != nil {
 			names[m.errorType.name] = true

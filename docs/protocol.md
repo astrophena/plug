@@ -20,7 +20,8 @@ and decoders must reject truncation and overflow (at most 10 bytes, tenth byte `
 ZigZag maps `n ≥ 0` to `2n` and `n < 0` to `-2n-1` (`0`, `-1`, `1` → `00`, `01`, `02`) without signed overflow.
 
 Request IDs are 64-bit unsigned integers.
-String/byte lengths, list counts, and record/sum body lengths are `u32` values encoded as `uvarint`; receivers may enforce smaller limits.
+String and byte lengths, list and map counts, and record and sum body lengths are `u32` values encoded as `uvarint`.
+Receivers may enforce smaller limits.
 
 ## Schema identity
 
