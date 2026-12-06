@@ -75,6 +75,14 @@ func TestFrameEncoding(t *testing.T) {
 			},
 			[]byte{2, 5, 1},
 		},
+		"pipeline": {
+			frame{
+				kind:      framePipeline,
+				requestID: 1,
+				payload:   []byte{1, 2},
+			},
+			[]byte{4, 6, 1, 1, 2},
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

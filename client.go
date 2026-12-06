@@ -28,18 +28,21 @@ type pendingShard struct {
 }
 
 type clientRequest struct {
-	id     uint64
-	method uint32
-	enc    *plugimpl.Encoder
+	kind    frameKind
+	id      uint64
+	method  uint32
+	enc     *plugimpl.Encoder
+	payload []byte
 }
 
 // Client makes RPC calls over a connection.
 // Its methods are safe for concurrent use.
 type Client struct {
-	conn   net.Conn
-	framer *framer
-	schema *Schema
-	limits Limits
+	conn      net.Conn
+	framer    *framer
+	schema    *Schema
+	limits    Limits
+	pipelines bool
 
 	nextID atomic.Uint64
 
@@ -59,6 +62,10 @@ type Client struct {
 // NewClient performs the handshake on conn and takes ownership of it.
 // It keeps an independent copy of schema.
 func NewClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOptions) (*Client, error) {
+	return newClient(ctx, conn, schema, opts, true)
+}
+
+func newClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOptions, requestPipelines bool) (*Client, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("plug: connection is nil")
 	}
@@ -67,7 +74,7 @@ func NewClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOp
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	compression, err := clientHandshake(ctx, conn, schema, opts.StrictSchema, opts.Compression)
+	compression, pipelines, err := clientHandshake(ctx, conn, schema, opts.StrictSchema, opts.Compression, requestPipelines)
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
@@ -76,6 +83,7 @@ func NewClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOp
 		conn:        conn,
 		schema:      schema,
 		limits:      limits,
+		pipelines:   pipelines,
 		writes:      make(chan clientRequest),
 		cancelReady: make(chan struct{}, 1),
 		done:        make(chan struct{}),
@@ -95,7 +103,7 @@ func NewClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOp
 }
 
 // Dial connects to address and returns a [Client].
-// See [DialFunc] for compression fallback.
+// See [DialFunc] for handshake fallback.
 func Dial(ctx context.Context, network, address string, schema *Schema, opts ClientOptions) (*Client, error) {
 	var dialer net.Dialer
 	return DialFunc(ctx, func(ctx context.Context) (net.Conn, error) {
@@ -104,34 +112,50 @@ func Dial(ctx context.Context, network, address string, schema *Schema, opts Cli
 }
 
 // DialFunc opens a connection with dial and returns a [Client].
-// If the peer rejects compression, it redials without compression.
+// If the peer rejects pipelines or compression, it redials with those flags disabled.
 func DialFunc(ctx context.Context, dial func(context.Context) (net.Conn, error), schema *Schema, opts ClientOptions) (*Client, error) {
 	if dial == nil {
 		return nil, fmt.Errorf("plug: dial function is nil")
 	}
 
-	conn, err := dial(ctx)
-	if err != nil {
+	pipelines := true
+	for {
+		conn, err := dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		c, err := newClient(ctx, conn, schema, opts, pipelines)
+		if err == nil {
+			return c, nil
+		}
+		if pipelines && errors.Is(err, errNoPipeline) {
+			pipelines = false
+			continue
+		}
+		if opts.Compression && errors.Is(err, errNoZstd) {
+			opts.Compression = false
+			continue
+		}
 		return nil, err
 	}
-	c, err := NewClient(ctx, conn, schema, opts)
-	if !opts.Compression || !errors.Is(err, errNoZstd) {
-		return c, err
-	}
-
-	conn, err = dial(ctx)
-	if err != nil {
-		return nil, err
-	}
-	opts.Compression = false
-	return NewClient(ctx, conn, schema, opts)
 }
 
-func (c *Client) call(ctx context.Context, methodID uint32, enc *plugimpl.Encoder) (frame, error) {
+// Limits returns the client's resource limits.
+func (c *Client) Limits() Limits { return c.limits }
+
+// SupportsPipelines reports whether the connection negotiated Plug Pipelines.
+func (c *Client) SupportsPipelines() bool { return c != nil && c.pipelines }
+
+func (c *Client) nextRequestID() uint64 {
 	id := c.nextID.Add(1)
 	if id == 0 {
 		id = c.nextID.Add(1)
 	}
+	return id
+}
+
+func (c *Client) call(ctx context.Context, methodID uint32, enc *plugimpl.Encoder) (frame, error) {
+	id := c.nextRequestID()
 	pending := c.pendingPool.Get().(chan frame)
 	if err := c.addPending(id, pending); err != nil {
 		c.pendingPool.Put(pending)
@@ -245,6 +269,7 @@ func (c *Client) removePending(id uint64) bool {
 func (c *Client) sendRequest(ctx context.Context, id uint64, method uint32, enc *plugimpl.Encoder) error {
 	select {
 	case c.writes <- clientRequest{
+		kind:   frameRequest,
 		id:     id,
 		method: method,
 		enc:    enc,
@@ -255,6 +280,21 @@ func (c *Client) sendRequest(ctx context.Context, id uint64, method uint32, enc 
 		return ctx.Err()
 	case <-c.done:
 		plugimpl.ReleaseEncoder(enc)
+		return c.closeErr
+	}
+}
+
+func (c *Client) sendPipeline(ctx context.Context, id uint64, payload []byte) error {
+	select {
+	case c.writes <- clientRequest{
+		kind:    framePipeline,
+		id:      id,
+		payload: payload,
+	}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
 		return c.closeErr
 	}
 }
@@ -283,8 +323,12 @@ func (c *Client) writeLoop() {
 		case <-c.done:
 			return
 		case req := <-c.writes:
-			err = c.framer.writeRequest(req.id, req.method, req.enc.Data())
-			plugimpl.ReleaseEncoder(req.enc)
+			if req.kind == framePipeline {
+				err = c.framer.writePipeline(req.id, req.payload)
+			} else {
+				err = c.framer.writeRequest(req.id, req.method, req.enc.Data())
+				plugimpl.ReleaseEncoder(req.enc)
+			}
 		case <-c.cancelReady:
 			err = c.writeCancels()
 		}
@@ -402,7 +446,7 @@ func decodeResultError(
 			return fmt.Errorf("plug: protocol error message is not UTF-8"), true
 		}
 		errCode := ErrorCode(result.code)
-		if errCode < ErrorBadRequest || errCode > ErrorUnimplemented {
+		if errCode < ErrorBadRequest || errCode > ErrorDependencyFailed {
 			return fmt.Errorf("plug: unknown protocol error code %d", errCode), true
 		}
 		return &RemoteError{

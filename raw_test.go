@@ -88,7 +88,7 @@ func TestRawReuse(t *testing.T) {
 		defer peer.Close()
 
 		go func() { done <- s.ServeConn(t.Context(), conn) }()
-		if _, err := clientHandshake(t.Context(), peer, sch, false, false); err != nil {
+		if _, _, err := clientHandshake(t.Context(), peer, sch, false, false, false); err != nil {
 			t.Fatal(err)
 		}
 		f := newFramer(peer, peer, s.Limits(), false)

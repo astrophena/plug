@@ -115,7 +115,7 @@ func OpenRaw[Request any](ctx context.Context, conn net.Conn, rpc plugimpl.RawRP
 	if err := rpc.Validate(schema); err != nil {
 		return nil, err
 	}
-	compression, err := clientHandshake(ctx, conn, schema, opts.StrictSchema, opts.Compression)
+	compression, _, err := clientHandshake(ctx, conn, schema, opts.StrictSchema, opts.Compression, false)
 	if err != nil {
 		return nil, err
 	}

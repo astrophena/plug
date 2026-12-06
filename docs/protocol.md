@@ -89,9 +89,9 @@ A call connection sends 38 bytes:
 | 6      | 16   | Compatibility-family SHA-256 prefix     |
 | 22     | 16   | Exact-schema SHA-256 fingerprint prefix |
 
-Flags: bit 0 requests inspection, bit 1 requests an exact schema match, bit 2 requests Zstandard compression; all other bits must be zero.
+Flags: bit 0 requests inspection, bit 1 requests an exact schema match, bit 2 requests Zstandard compression, and bit 3 requests Plug Pipelines (promise pipelining); all other bits must be zero.
 Call hellos clear bit 0.
-Inspection hellos are 6 bytes long (no hash prefixes) with bit 0 set and bits 1 and 2 clear.
+Inspection hellos are 6 bytes long (no hash prefixes) with bit 0 set and bits 1, 2, and 3 clear.
 
 ### Server hello
 
@@ -134,13 +134,14 @@ Each frame has a byte-length prefix followed by its body:
 
 `frame size` counts all bytes after the prefix; receivers must reject frames above their configured limit.
 
-| Kind | Name               | Direction        | Code                | Payload        |
-| ---: | ------------------ | ---------------- | ------------------- | -------------- |
-| 1    | `Request`          | Client to server | Method `u32le`      | Request fields |
-| 2    | `Response`         | Server to client | None                | Response value |
-| 3    | `ApplicationError` | Server to client | Constructor `u32le` | Error fields   |
-| 4    | `ProtocolError`    | Server to client | Protocol error `u8` | UTF-8 message  |
-| 5    | `Cancel`           | Client to server | None                | Empty          |
+| Kind | Name               | Direction        | Code                | Payload          |
+| ---: | ------------------ | ---------------- | ------------------- | ---------------- |
+| 1    | `Request`          | Client to server | Method `u32le`      | Request fields   |
+| 2    | `Response`         | Server to client | None                | Response value   |
+| 3    | `ApplicationError` | Server to client | Constructor `u32le` | Error fields     |
+| 4    | `ProtocolError`    | Server to client | Protocol error `u8` | UTF-8 message    |
+| 5    | `Cancel`           | Client to server | None                | Empty            |
+| 6    | `Pipeline`         | Client to server | None                | Pipeline program |
 
 Peers must not send a kind in the wrong direction, and `Cancel` must have an empty payload.
 Bit 7 of `kind` marks a compressed payload (forbidden unless compression was negotiated); the low 7 bits select the kind.
@@ -165,6 +166,51 @@ decoded_size:uvarint zstandard_data
 Zstandard data must follow [RFC 8878] with a window of at most 1 MiB, independent per frame.
 Senders may leave any payload uncompressed.
 Receivers must reject invalid compressed data, size mismatches, or compressed/decompressed frames above their limit.
+
+### Pipelines
+
+When the client negotiates bit 3 (`Pipelines`) in the call hello,
+it may send `Pipeline` frames (kind `6`) containing a topologically ordered DAG of calls to run on the server in one round trip.
+`Pipeline` frames are forbidden unless bit 3 was negotiated,
+and raw methods cannot be called in a pipeline.
+
+A `Pipeline` frame carries a unique nonzero `request ID` (for cancellation) and a payload:
+
+```text
+step_count:uvarint
+repeat step_count times (step i = 0 .. step_count-1):
+  step_request_id:uvarint  method_id:u32le  flags:u8  op_count:uvarint
+  repeat op_count times:
+    op_kind:u8  op_body
+```
+
+Each `step_request_id` must be nonzero and distinct from the pipeline ID, other steps, and active calls.
+Step `flags`: bit 0 suppresses the success payload (the server sends an empty `Response` frame for that step while still retaining its bytes for downstream steps); all other bits must be zero.
+
+Template operations assemble the step's standard request payload on the server:
+
+| Op  | Name          | Body                                                               |
+| --: | ------------- | ------------------------------------------------------------------ |
+| 1   | `Literal`     | `len:uvarint bytes[len]`                                           |
+| 2   | `Splice`      | `source_step:uvarint path_len:uvarint path_seg* expect_type:string` |
+| 3   | `BeginLength` | Empty (starts a length-delimited record or sum body)               |
+| 4   | `EndLength`   | Empty (patches the innermost `BeginLength` prefix)                 |
+
+`source_step` must be strictly less than the current step index `i`, making cycles impossible.
+`expect_type` is a canonical no-space schema type expression (`UserID`, `Cursor?`, `list<User>`, `map<string,User>`).
+Each `path_seg` navigates into `source_step`'s wire-encoded response using the server's schema:
+
+| Segment | Name     | Body                                   |
+| ------: | -------- | -------------------------------------- |
+| 1       | `Field`  | `name:string` (record or sum field)    |
+| 2       | `Index`  | `index:uvarint` (zero-based list slot) |
+| 3       | `MapKey` | `len:uvarint key:bytes[len]`           |
+
+Independent steps run concurrently within the connection's concurrency limit.
+Each step replies with a standard `Response`, `ApplicationError`, or `ProtocolError` frame under its `step_request_id`.
+If a splice fails at runtime (out-of-range index, missing map key, nil unwrap, wrong sum variant, or incompatible type),
+the server replies with `Pipeline` (`6`) without closing the connection and skips dependent steps with `DependencyFailed` (`7`).
+Sending `Cancel` with the pipeline's `request ID` cancels all running and pending steps in that pipeline.
 
 ### Wire example
 
@@ -234,15 +280,17 @@ Decoders must reject truncation, invalid booleans, invalid UTF-8, integer overfl
 
 ## Errors
 
-| Code | Name               | Meaning                            |
-| ---: | ------------------ | ---------------------------------- |
-| 1    | `BadRequest`       | Request did not match the schema   |
-| 2    | `Internal`         | Server could not complete the call |
-| 3    | `Unauthenticated`  | Method requires a principal        |
-| 4    | `PermissionDenied` | Principal is not permitted         |
-| 5    | `Unimplemented`    | Method ID is unknown               |
+| Code | Name               | Meaning                                              |
+| ---: | ------------------ | ---------------------------------------------------- |
+| 1    | `BadRequest`       | Request did not match the schema                     |
+| 2    | `Internal`         | Server could not complete the call                   |
+| 3    | `Unauthenticated`  | Method requires a principal                          |
+| 4    | `PermissionDenied` | Principal is not permitted                           |
+| 5    | `Unimplemented`    | Method ID is unknown                                 |
+| 6    | `Pipeline`         | Pipeline splice or path extraction failed at runtime |
+| 7    | `DependencyFailed` | Upstream pipeline step failed; step did not run      |
 
-Unknown methods return `Unimplemented` without closing the connection.
+Unknown methods, `Pipeline`, and `DependencyFailed` return without closing the connection.
 Declared handler errors return `ApplicationError`; other handler errors and panics return `Internal`.
 When a malformed request can be identified, the server sends `BadRequest` before closing the connection.
 Peers must close on invalid framing, invalid responses, or I/O errors, failing all active calls.

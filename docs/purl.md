@@ -39,6 +39,25 @@ message | count
 
 Rebind the name to retry; rebinding does not affect earlier bindings that captured the previous value.
 
+When connected to a server that supports Plug Pipelines,
+Purl automatically pipelines dependent calls through lazy `let` bindings, nested calls, lambdas, and list operations (`map`, `filter`, `sortBy`, `uniqueBy`, `groupBy`) into a single network round trip:
+
+```purl
+let users = greeter.listUsers(limit: 10)
+let first = greeter.getUser(id: users[0].id)
+let second = greeter.getUser(id: users[1].id)
+greeter.saveGreeting(id: first.name, translations: {"en": second.name})
+```
+
+All four RPC calls above execute in one round trip:
+`first` and `second` run concurrently on the server once `users` returns,
+and `users`, `first`, and `second` are cached in their bindings for later use.
+Anonymous intermediate calls suppress their response payloads on the wire when only downstream steps need them.
+Short-circuiting operations (`&&`, `||`, `find`, `any`, `all`) still evaluate strictly in order.
+Against older servers without Plug Pipelines, Purl falls back to sequential calls automatically.
+
+Use `-trace` on the command line or `:trace` in the REPL to inspect network requests, pipelined call counts, dependencies, suppressed responses, and round-trip latency after every RPC statement.
+
 Use `=>` functions when each call should run fresh:
 
 ```purl

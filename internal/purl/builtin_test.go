@@ -187,7 +187,7 @@ func TestGroupEquality(t *testing.T) {
 				params: []string{"x"},
 				invoke: func(_ context.Context, args []value) (value, error) { return args[0], nil },
 			}
-			v, err := groupList(t.Context(), name, xs, fn)
+			v, err := groupList(t.Context(), nil, name, xs, fn)
 			if err != nil {
 				t.Fatal(err)
 			}

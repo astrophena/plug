@@ -245,10 +245,93 @@ func TestDialFallback(t *testing.T) {
 		defer c.Close()
 
 		testutil.AssertEqual(t, n, 2)
+		testutil.AssertEqual(t, c.SupportsPipelines(), true)
 		if _, err := c.Call(t.Context(), m, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestDialLegacyServerFallback(t *testing.T) {
+	for name, tc := range map[string]struct {
+		serverZstd bool
+		clientZstd bool
+		wantDials  int
+	}{
+		"no compression": {
+			serverZstd: false,
+			clientZstd: false,
+			wantDials:  2,
+		},
+		"server supports compression": {
+			serverZstd: true,
+			clientZstd: true,
+			wantDials:  2,
+		},
+		"server rejects compression": {
+			serverZstd: false,
+			clientZstd: true,
+			wantDials:  3,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, m := echoServer(t, nil, ServerOptions{
+					Compression: tc.serverZstd,
+				})
+				dials := 0
+				c, err := DialFunc(t.Context(), func(context.Context) (net.Conn, error) {
+					dials++
+					clientConn, serverConn := net.Pipe()
+					go func() {
+						// Simulate a pre-pipeline server that closes on unknown flag bit 3.
+						var hdr [helloHeaderSize]byte
+						if _, err := io.ReadFull(serverConn, hdr[:]); err != nil {
+							serverConn.Close()
+							return
+						}
+						if hdr[5]&flagPipeline != 0 {
+							serverConn.Close()
+							return
+						}
+						s.ServeConn(t.Context(), &prefixConn{
+							Conn:   serverConn,
+							prefix: hdr[:],
+						})
+					}()
+					return clientConn, nil
+				}, s.Schema(), ClientOptions{
+					Compression: tc.clientZstd,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+
+				testutil.AssertEqual(t, dials, tc.wantDials)
+				testutil.AssertEqual(t, c.SupportsPipelines(), false)
+				got, err := c.Call(t.Context(), m, "ok")
+				if err != nil {
+					t.Fatal(err)
+				}
+				testutil.AssertEqual(t, got, "ok")
+			})
+		})
+	}
+}
+
+type prefixConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (c *prefixConn) Read(p []byte) (int, error) {
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
 }
 
 func TestDial(t *testing.T) {

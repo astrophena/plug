@@ -29,6 +29,7 @@ const (
 	frameApplicationError
 	frameProtocolError
 	frameCancel
+	framePipeline
 )
 
 type frame struct {
@@ -123,7 +124,7 @@ func (f *framer) readFrame() (frame, error) {
 	}
 	kind := frameKind(b &^ flagCompressed)
 	switch kind {
-	case frameRequest, frameResponse, frameApplicationError, frameProtocolError, frameCancel:
+	case frameRequest, frameResponse, frameApplicationError, frameProtocolError, frameCancel, framePipeline:
 	default:
 		return frame{}, fmt.Errorf("plug: invalid frame kind %d", kind)
 	}
@@ -246,6 +247,15 @@ func (f *framer) writeCancel(requestID uint64) error {
 	return err
 }
 
+func (f *framer) writePipeline(pipelineID uint64, payload []byte) error {
+	_, err := f.writeFrame(frame{
+		kind:      framePipeline,
+		requestID: pipelineID,
+		payload:   payload,
+	})
+	return err
+}
+
 func (f *framer) writeLocked(v frame) (payloadStats, error) {
 	stats := payloadStats{
 		size: len(v.payload),
@@ -259,7 +269,7 @@ func (f *framer) writeLocked(v frame) (payloadStats, error) {
 			return stats, fmt.Errorf("plug: protocol error code %d exceeds one byte", v.code)
 		}
 		codeSize = 1
-	case frameResponse, frameCancel:
+	case frameResponse, frameCancel, framePipeline:
 		if v.code != 0 {
 			return stats, fmt.Errorf("plug: frame kind %d has nonzero code %d", v.kind, v.code)
 		}

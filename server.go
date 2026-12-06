@@ -328,6 +328,7 @@ type acceptedConn struct {
 	ctx         context.Context
 	principal   Principal
 	compression bool
+	pipelines   bool
 	serve       bool
 }
 
@@ -345,7 +346,7 @@ func (s *Server) serveConn(ctx context.Context, conn net.Conn) (err error) {
 		return errors.Join(err, conn.Close())
 	}
 
-	return s.serveFrames(accepted.ctx, conn, accepted.principal, accepted.compression)
+	return s.serveFrames(accepted.ctx, conn, accepted.principal, accepted.compression, accepted.pipelines)
 }
 
 func (s *Server) rejectHandshake(ctx context.Context, conn net.Conn, status handshakeStatus, err error) (acceptedConn, error) {
@@ -407,11 +408,12 @@ func (s *Server) acceptClient(ctx context.Context, conn net.Conn) (acceptedConn,
 		ctx:         ctx,
 		principal:   principal,
 		compression: hello.compression,
+		pipelines:   hello.pipelines,
 		serve:       true,
 	}, nil
 }
 
-func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Principal, compression bool) error {
+func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Principal, compression, pipelines bool) error {
 	callCtx, cancelCalls := context.WithCancel(ctx)
 	stopShutdown := context.AfterFunc(s.serverCtx, cancelCalls)
 	defer func() {
@@ -422,7 +424,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 	r := bufio.NewReaderSize(conn, 32*1024)
 	f := newFramer(conn, r, s.limits, compression)
 	defer f.close()
-	calls := newConnCalls()
+	calls := newConnCalls(s.limits.MaxConcurrentCalls)
 
 	var (
 		serveErr error
@@ -455,13 +457,37 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 			calls.cancel(fr.requestID)
 			continue
 		}
+		if fr.kind == framePipeline {
+			if !pipelines {
+				serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, principal, "pipeline frame was not negotiated")
+				break
+			}
+			requests++
+			var fatal bool
+			serveErr, fatal = s.handlePipelineFrame(ctx, callCtx, conn, f, calls, fr, requests, principal)
+			if fatal {
+				break
+			}
+			continue
+		}
 		if fr.kind != frameRequest {
 			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, Principal{}, fmt.Sprintf("client sent invalid frame kind %d", fr.kind))
 			break
 		}
 		requests++
 
-		if calls.count() >= s.limits.MaxConcurrentCalls {
+		entry, ok := s.handlers[fr.code]
+		if ok && entry.reg.Raw {
+			if requests != 1 || calls.activeCount() != 0 {
+				serveErr = s.rejectFrame(ctx, f, fr.requestID, entry.info, principal, "raw method must be the first request on a dedicated connection")
+				break
+			}
+			serveErr = s.serveRawCall(callCtx, conn, r, f, fr, entry)
+			rawDone = serveErr == nil
+			break
+		}
+
+		if !calls.tryAcquireSlot() {
 			if err := f.writeProtocolError(fr.requestID, ErrorInternal, "maximum concurrent calls reached"); err != nil {
 				serveErr = err
 				break
@@ -469,8 +495,8 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 			continue
 		}
 
-		entry, ok := s.handlers[fr.code]
 		if !ok {
+			calls.releaseSlot()
 			info, _ := plugimpl.LookupMethod(s.schema, fr.code)
 			msg := fmt.Sprintf("unknown method 0x%08x", fr.code)
 			s.safeReportError(ctx, ErrorEvent{
@@ -485,18 +511,10 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 			}
 			continue
 		}
-		if entry.reg.Raw {
-			if requests != 1 || calls.count() != 0 {
-				serveErr = s.rejectFrame(ctx, f, fr.requestID, entry.info, principal, "raw method must be the first request on a dedicated connection")
-				break
-			}
-			serveErr = s.serveRawCall(callCtx, conn, r, f, fr, entry)
-			rawDone = serveErr == nil
-			break
-		}
 
 		requestCtx, cancel, trackErr := s.trackConnectionCall(callCtx)
 		if trackErr != nil {
+			calls.releaseSlot()
 			if err := f.writeProtocolError(fr.requestID, ErrorInternal, "server is shutting down"); err != nil {
 				serveErr = err
 				break
@@ -509,6 +527,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 			cancel:   cancel,
 		}
 		if !calls.add(fr.requestID, call) {
+			calls.releaseSlot()
 			s.finishConnectionCall(cancel)
 			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, Principal{}, "duplicate active request ID")
 			break
@@ -539,7 +558,7 @@ func (s *Server) serveCall(
 	entry handlerEntry,
 ) {
 	defer s.activeCalls.Done()
-	defer calls.done()
+	defer calls.releaseSlot()
 	result := invokeSafely(func() callResult {
 		return s.invokeFramed(ctx, entry, payload)
 	})
@@ -583,28 +602,60 @@ func (s *Server) rejectFrame(ctx context.Context, frames *framer, requestID uint
 }
 
 type connCalls struct {
-	mu      sync.Mutex
-	pending map[uint64]activeCall
-	running uint32
+	mu        sync.Mutex
+	pending   map[uint64]activeCall
+	slots     chan struct{}
+	pipelines chan struct{}
 }
 
 type activeCall struct {
 	// sequence identifies a request independently of its wire ID.
 	sequence uint64
 	cancel   context.CancelFunc
+	// stepIDs lists step request IDs owned by a pipeline so cancel removes them atomically.
+	stepIDs []uint64
 }
 
-func newConnCalls() *connCalls {
+func newConnCalls(maxConcurrent uint32) *connCalls {
 	return &connCalls{
-		pending: make(map[uint64]activeCall),
+		pending:   make(map[uint64]activeCall),
+		slots:     make(chan struct{}, maxConcurrent),
+		pipelines: make(chan struct{}, maxConcurrent),
 	}
 }
 
-func (a *connCalls) count() uint32 {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.running
+func (a *connCalls) activeCount() int { return len(a.slots) + len(a.pipelines) }
+
+func (a *connCalls) tryAcquireSlot() bool {
+	select {
+	case a.slots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
 }
+
+func (a *connCalls) acquireSlot(ctx context.Context) bool {
+	select {
+	case a.slots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (a *connCalls) releaseSlot() { <-a.slots }
+
+func (a *connCalls) tryAcquirePipeline() bool {
+	select {
+	case a.pipelines <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *connCalls) releasePipeline() { <-a.pipelines }
 
 func (a *connCalls) add(id uint64, call activeCall) bool {
 	a.mu.Lock()
@@ -613,7 +664,29 @@ func (a *connCalls) add(id uint64, call activeCall) bool {
 		return false
 	}
 	a.pending[id] = call
-	a.running++
+	return true
+}
+
+func (a *connCalls) addPipeline(pipelineID uint64, stepIDs []uint64, call activeCall) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.pending[pipelineID]; ok {
+		return false
+	}
+	for _, id := range stepIDs {
+		if _, ok := a.pending[id]; ok {
+			return false
+		}
+	}
+	call.stepIDs = stepIDs
+	a.pending[pipelineID] = call
+	stepCall := activeCall{
+		sequence: call.sequence,
+		cancel:   call.cancel,
+	}
+	for _, id := range stepIDs {
+		a.pending[id] = stepCall
+	}
 	return true
 }
 
@@ -622,7 +695,14 @@ func (a *connCalls) add(id uint64, call activeCall) bool {
 func (a *connCalls) cancel(id uint64) {
 	a.mu.Lock()
 	call, ok := a.pending[id]
-	delete(a.pending, id)
+	if ok {
+		delete(a.pending, id)
+		for _, stepID := range call.stepIDs {
+			if step, exists := a.pending[stepID]; exists && step.sequence == call.sequence {
+				delete(a.pending, stepID)
+			}
+		}
+	}
 	a.mu.Unlock()
 	if ok {
 		call.cancel()
@@ -641,10 +721,29 @@ func (a *connCalls) finish(id uint64, call activeCall) bool {
 	return current
 }
 
-func (a *connCalls) done() {
+func (a *connCalls) finishStep(id uint64, sequence uint64) bool {
 	a.mu.Lock()
-	a.running--
+	pending, ok := a.pending[id]
+	current := ok && pending.sequence == sequence
+	if current {
+		delete(a.pending, id)
+	}
 	a.mu.Unlock()
+	return current
+}
+
+func (a *connCalls) finishPipeline(pipelineID uint64, call activeCall, steps []pipelineStepSpec) {
+	a.mu.Lock()
+	if pending, ok := a.pending[pipelineID]; ok && pending.sequence == call.sequence {
+		delete(a.pending, pipelineID)
+	}
+	for _, step := range steps {
+		if pending, ok := a.pending[step.requestID]; ok && pending.sequence == call.sequence {
+			delete(a.pending, step.requestID)
+		}
+	}
+	a.mu.Unlock()
+	call.cancel()
 }
 
 func (a *connCalls) cancelAll() {

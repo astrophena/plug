@@ -24,13 +24,16 @@ import (
 // Command runs the purl RPC shell.
 // Its zero value is ready to use.
 type Command struct {
-	expr      string
-	hasExpr   bool
-	file      string
-	json      bool
-	noHistory bool
-	timeout   time.Duration
-	headers   http.Header
+	expr       string
+	hasExpr    bool
+	file       string
+	json       bool
+	trace      bool
+	noHistory  bool
+	timeout    time.Duration
+	headers    http.Header
+	traceOut   io.Writer
+	traceColor bool
 }
 
 // Flags registers the command's flags.
@@ -41,6 +44,7 @@ func (c *Command) Flags(fs *flag.FlagSet) {
 	})
 	fs.StringVar(&c.file, "f", "", "read PlugScript from `file` (- means stdin)")
 	fs.BoolVar(&c.json, "json", false, "write complete results as JSON")
+	fs.BoolVar(&c.trace, "trace", false, "trace RPC requests and pipeline statistics")
 	fs.BoolVar(&c.noHistory, "no-history", false, "do not load or save REPL history")
 	fs.DurationVar(&c.timeout, "timeout", 30*time.Second, "connection and per-expression `timeout` (0 disables)")
 	fs.Func("H", "add an HTTP upgrade request `header` (repeatable)", func(text string) error {
@@ -80,6 +84,11 @@ func (c *Command) Run(ctx context.Context) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, s.client.Close()) }()
+	s.trace = c.trace
+	c.traceOut = env.Stderr
+	if errFile, ok := env.Stderr.(*os.File); ok && term.IsTerminal(int(errFile.Fd())) {
+		c.traceColor = env.Getenv("NO_COLOR") == "" && env.Getenv("TERM") != "dumb"
+	}
 
 	input := env.Stdin
 	if c.hasExpr {
@@ -131,6 +140,9 @@ func (c *Command) script(ctx context.Context, s *session, r io.Reader, w io.Writ
 		v, display, err := s.execute(call, st)
 		cancel()
 		if err != nil {
+			if traceErr := c.writeTrace(s); traceErr != nil {
+				return errors.Join(err, traceErr)
+			}
 			return err
 		}
 		if !display {
@@ -139,8 +151,23 @@ func (c *Command) script(ctx context.Context, s *session, r io.Reader, w io.Writ
 		if err := c.print(w, v); err != nil {
 			return err
 		}
+		if err := c.writeTrace(s); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+func (c *Command) writeTrace(s *session) error {
+	if !s.trace || c.traceOut == nil {
+		return nil
+	}
+	text := formatTrace(s.lastTrace, c.traceColor)
+	if text == "" {
+		return nil
+	}
+	_, err := io.WriteString(c.traceOut, text)
+	return err
 }
 
 func (c *Command) print(w io.Writer, v value) error {

@@ -13,18 +13,23 @@ import (
 	"slices"
 	"strings"
 	"text/scanner"
+	"time"
 
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/plugimpl"
 )
 
 type session struct {
-	client *plug.Client
-	dial   func(context.Context) (net.Conn, error)
-	schema *plug.Schema
-	types  map[string]*plug.Type
-	env    *scope
-	depth  int
+	client    *plug.Client
+	dial      func(context.Context) (net.Conn, error)
+	schema    *plug.Schema
+	types     map[string]*plug.Type
+	env       *scope
+	depth     int
+	callPos   scanner.Position
+	plan      *pipelinePlan
+	trace     bool
+	lastTrace *execTrace
 }
 
 type scope struct {
@@ -41,14 +46,16 @@ type binding struct {
 }
 
 type function struct {
-	name     string
-	params   []string
-	doc      string
-	fields   []plug.Field // Schema parameters: named arguments and optional defaults.
-	response *plug.TypeExpr
-	method   *plug.Method
-	invoke   func(context.Context, []value) (value, error)
-	closure  *closure
+	name             string
+	params           []string
+	doc              string
+	fields           []plug.Field // Schema parameters: named arguments and optional defaults.
+	response         *plug.TypeExpr
+	method           *plug.Method
+	preservePromises bool
+	invoke           func(context.Context, []value) (value, error)
+	invokeSession    func(context.Context, *session, []value) (value, error)
+	closure          *closure
 }
 
 type closure struct {
@@ -79,9 +86,19 @@ func (f *function) scope(args []value) *scope {
 	return env
 }
 
-func (f *function) call(ctx context.Context, args []value) (value, error) {
+func (f *function) call(ctx context.Context, s *session, args []value) (value, error) {
 	if f.closure != nil {
 		return f.closure.s.eval(ctx, f.scope(args), f.closure.x)
+	}
+	if f.invokeSession != nil {
+		return f.invokeSession(ctx, s, args)
+	}
+	if !f.preservePromises && s != nil {
+		var err error
+		args, err = s.resolveAll(ctx, args)
+		if err != nil {
+			return value{}, err
+		}
 	}
 	return f.invoke(ctx, args)
 }
@@ -121,9 +138,10 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 				Name: typ.Name,
 			}
 			fn := &function{
-				name:     ctor.Name,
-				fields:   ctor.Fields,
-				response: &t,
+				name:             ctor.Name,
+				fields:           ctor.Fields,
+				response:         &t,
+				preservePromises: true,
 			}
 			for _, f := range ctor.Fields {
 				fn.params = append(fn.params, f.Name)
@@ -141,7 +159,7 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 				}
 			} else {
 				fn.invoke = func(ctx context.Context, args []value) (value, error) {
-					r, err := s.coerceFields(ctor.Fields, args)
+					r, err := s.coercePlanFields(ctx, ctor.Fields, args)
 					if err != nil {
 						return value{}, err
 					}
@@ -204,6 +222,7 @@ func (s *session) bind(name string, b *binding) {
 }
 
 func (s *session) execute(ctx context.Context, st stmt) (value, bool, error) {
+	s.lastTrace = nil
 	if st.name != "" {
 		s.bind(st.name, &binding{
 			x:   st.x,
@@ -212,7 +231,22 @@ func (s *session) execute(ctx context.Context, st stmt) (value, bool, error) {
 		return value{}, false, nil
 	}
 
+	var trace *execTrace
+	if s.trace {
+		trace = &execTrace{}
+	}
+	plan := newPipelinePlan(s, trace)
+	s.plan = plan
+	defer func() {
+		s.plan = nil
+		s.lastTrace = trace
+	}()
+
 	v, err := s.eval(ctx, s.env, st.x)
+	if err != nil {
+		return value{}, false, err
+	}
+	v, err = plan.finish(ctx, v)
 	if err != nil {
 		return value{}, false, err
 	}
@@ -222,14 +256,35 @@ func (s *session) execute(ctx context.Context, st stmt) (value, bool, error) {
 
 // Deferred bindings capture only older scopes, so they cannot reach themselves.
 func (s *session) force(ctx context.Context, b *binding) (value, error) {
-	if !b.done {
-		b.value, b.err = s.eval(ctx, b.env, b.x)
-		b.done = true
+	if b.done {
+		return b.value, b.err
+	}
+	if s.plan != nil {
+		if planned, ok := s.plan.batch.bindings[b]; ok {
+			return planned, nil
+		}
+	}
 
-		// The result replaces the captured scope and expression.
+	v, err := s.eval(ctx, b.env, b.x)
+	if err != nil {
+		b.value, b.err = value{}, err
+		b.done = true
 		b.env = nil
 		b.x = expr{}
+		return value{}, err
 	}
+	if s.plan != nil && containsPromise(v) {
+		markBatchWanted(s.plan.batch, v)
+		s.plan.batch.bindings[b] = v
+		s.plan.batch.bindingOrder = append(s.plan.batch.bindingOrder, b)
+		return v, nil
+	}
+
+	b.value, b.err = v, nil
+	b.done = true
+	// The result replaces the captured scope and expression.
+	b.env = nil
+	b.x = expr{}
 	return b.value, b.err
 }
 
@@ -247,17 +302,21 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 	defer func() {
 		s.depth--
 		if err == nil && op != "" {
-			if _, ok := v.data.(bool); !ok {
-				err = &evalError{
-					pos: pos,
-					err: fmt.Errorf("operator %q requires bool", op),
+			if containsPromise(v) {
+				v, err = s.resolve(ctx, v)
+			}
+			if err == nil {
+				if _, ok := v.data.(bool); !ok {
+					err = &evalError{
+						pos: pos,
+						err: fmt.Errorf("operator %q requires bool", op),
+					}
 				}
 			}
 		}
 
 		if err != nil {
-			var loc *evalError
-			if !errors.As(err, &loc) {
+			if _, ok := errors.AsType[*evalError](err); !ok {
 				err = &evalError{
 					pos: x.pos,
 					err: err,
@@ -298,7 +357,7 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 			}
 			return s.force(ctx, b)
 		case unaryExpr:
-			return s.evalUnary(ctx, env, n)
+			return s.evalUnary(ctx, env, x.pos, n)
 		case binaryExpr:
 			a, err := s.eval(ctx, env, n.x)
 			if err != nil {
@@ -319,6 +378,10 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 			}
 
 			if n.op == "&&" || n.op == "||" {
+				a, err = s.resolve(ctx, a)
+				if err != nil {
+					return value{}, err
+				}
 				cond, ok := a.data.(bool)
 				if !ok {
 					return value{}, fmt.Errorf("operator %q requires bool", n.op)
@@ -336,11 +399,31 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 			if err != nil {
 				return value{}, err
 			}
+			if containsPromise(a) || containsPromise(right) {
+				return value{
+					data: &deferredBinary{
+						pos: x.pos,
+						op:  n.op,
+						x:   a,
+						y:   right,
+					},
+				}, nil
+			}
 			return binary(n.op, a, right)
 		case selectExpr:
 			v, err := s.eval(ctx, env, n.x)
 			if err != nil {
 				return value{}, err
+			}
+			if p, ok := v.data.(*promise); ok {
+				return s.selectPromise(p, n.name)
+			}
+			switch v.data.(type) {
+			case *deferredUnary, *deferredBinary:
+				v, err = s.resolve(ctx, v)
+				if err != nil {
+					return value{}, err
+				}
 			}
 			if r, ok := v.data.(*record); ok {
 				if f, ok := r.lookup(n.name); ok {
@@ -390,7 +473,11 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 
 		if fn != nil {
 			if fn.closure == nil {
-				return fn.invoke(ctx, args)
+				prevPos := s.callPos
+				s.callPos = x.pos
+				res, callErr := fn.call(ctx, s, args)
+				s.callPos = prevPos
+				return res, callErr
 			}
 			env = fn.scope(args)
 			x = fn.closure.x
@@ -402,12 +489,25 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 	}
 }
 
-func (s *session) evalUnary(ctx context.Context, env *scope, n unaryExpr) (value, error) {
+func (s *session) evalUnary(ctx context.Context, env *scope, pos scanner.Position, n unaryExpr) (value, error) {
 	v, err := s.eval(ctx, env, n.x)
 	if err != nil {
 		return value{}, err
 	}
-	switch n.op {
+	if containsPromise(v) {
+		return value{
+			data: &deferredUnary{
+				pos: pos,
+				op:  n.op,
+				x:   v,
+			},
+		}, nil
+	}
+	return applyUnary(n.op, v)
+}
+
+func applyUnary(op string, v value) (value, error) {
+	switch op {
 	case "!":
 		if b, ok := v.data.(bool); ok {
 			return value{
@@ -430,7 +530,7 @@ func (s *session) evalUnary(ctx context.Context, env *scope, n unaryExpr) (value
 			}, nil
 		}
 	}
-	return value{}, fmt.Errorf("operator %q does not accept %s", n.op, typeName(v))
+	return value{}, fmt.Errorf("operator %q does not accept %s", op, typeName(v))
 }
 
 func (s *session) evalIndex(ctx context.Context, env *scope, n indexExpr) (value, error) {
@@ -442,6 +542,35 @@ func (s *session) evalIndex(ctx context.Context, env *scope, n indexExpr) (value
 	if err != nil {
 		return value{}, err
 	}
+	if p, ok := v.data.(*promise); ok {
+		return s.indexPromise(ctx, p, i)
+	}
+	switch v.data.(type) {
+	case *deferredUnary, *deferredBinary:
+		v, err = s.resolve(ctx, v)
+		if err != nil {
+			return value{}, err
+		}
+	}
+	i, err = s.resolve(ctx, i)
+	if err != nil {
+		return value{}, err
+	}
+	if m, ok := v.data.(*mapValue); ok {
+		for _, e := range m.entries {
+			if containsPromise(e.key) {
+				v, err = s.resolve(ctx, v)
+				if err != nil {
+					return value{}, err
+				}
+				break
+			}
+		}
+	}
+	return evalIndexConcrete(v, i)
+}
+
+func evalIndexConcrete(v, i value) (value, error) {
 	if r, ok := v.data.(*record); ok {
 		if key, ok := i.data.(string); ok {
 			if f, ok := r.lookup(key); ok {
@@ -494,8 +623,10 @@ func (s *session) evalMap(ctx context.Context, env *scope, n mapExpr) (value, er
 		if err != nil {
 			return value{}, err
 		}
-		if _, ok := m.lookup(k); ok {
-			return value{}, fmt.Errorf("duplicate map key %s", format(k, 0))
+		if !containsPromise(k) {
+			if _, ok := m.lookup(k); ok {
+				return value{}, fmt.Errorf("duplicate map key %s", format(k, 0))
+			}
 		}
 		v, err := s.eval(ctx, env, entry.val)
 		if err != nil {
@@ -513,6 +644,10 @@ func (s *session) evalMap(ctx context.Context, env *scope, n mapExpr) (value, er
 
 func (s *session) callArgs(ctx context.Context, env *scope, call callExpr, first *value) (*function, []value, error) {
 	v, err := s.eval(ctx, env, call.fn)
+	if err != nil {
+		return nil, nil, err
+	}
+	v, err = s.resolve(ctx, v)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -569,10 +704,11 @@ func (s *session) callArgs(ctx context.Context, env *scope, call callExpr, first
 func (s *session) method(info plug.Method) *function {
 	var rpc *plugimpl.RPC[value, value]
 	fn := &function{
-		name:     info.Name,
-		method:   &info,
-		fields:   info.Fields,
-		response: &info.Response,
+		name:             info.Name,
+		method:           &info,
+		fields:           info.Fields,
+		response:         &info.Response,
+		preservePromises: true,
 	}
 	for _, f := range info.Fields {
 		fn.params = append(fn.params, f.Name)
@@ -581,24 +717,44 @@ func (s *session) method(info plug.Method) *function {
 		if plugimpl.MethodIsRaw(info) {
 			return value{}, fmt.Errorf("%s is a raw method; raw streams are not supported", info.Name)
 		}
-		r, err := s.coerceFields(info.Fields, args)
-		if err != nil {
-			return value{}, err
-		}
 
-		if s.dial != nil && s.client.Err() != nil {
-			if err := s.reconnect(ctx); err != nil {
-				return value{}, err
-			}
+		if err := s.ensureConnected(ctx); err != nil {
+			return value{}, err
 		}
 
 		if rpc == nil {
 			m := plugimpl.NewRPC(s.schema, info.ID, s.fieldsCodec(info.Fields), s.codec(info.Response), s.errorCodec(info.Error))
 			rpc = &m
 		}
-		return s.client.Call(ctx, *rpc, value{
+
+		if s.plan != nil && s.client != nil && s.client.SupportsPipelines() {
+			return s.planCall(ctx, info, *rpc, args)
+		}
+
+		resolved, err := s.resolveAll(ctx, args)
+		if err != nil {
+			return value{}, err
+		}
+		r, err := s.coerceFields(info.Fields, resolved)
+		if err != nil {
+			return value{}, err
+		}
+
+		started := time.Now()
+		resp, err := s.client.Call(ctx, *rpc, value{
 			data: r,
 		})
+		if s.plan != nil && s.plan.trace != nil {
+			s.plan.trace.recordRound(traceRound{
+				pipelined: false,
+				duration:  time.Since(started),
+				steps: []traceStep{{
+					method: info.Name,
+					err:    err,
+				}},
+			})
+		}
+		return resp, err
 	}
 	return fn
 }

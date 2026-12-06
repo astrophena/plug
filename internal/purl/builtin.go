@@ -32,6 +32,15 @@ func initBuiltins() map[string]*function {
 			invoke: invoke,
 		}
 	}
+	addSession := func(name string, params []string, doc string, invoke func(context.Context, *session, []value) (value, error)) {
+		funcs[name] = &function{
+			name:          name,
+			params:        params,
+			doc:           doc,
+			invoke:        func(ctx context.Context, args []value) (value, error) { return invoke(ctx, nil, args) },
+			invokeSession: invoke,
+		}
+	}
 
 	for name, doc := range map[string]string{
 		"map":      "Apply fn to each item.",
@@ -43,8 +52,8 @@ func initBuiltins() map[string]*function {
 		"uniqueBy": "Keep the first item for each equal key.",
 		"groupBy":  "Group equal keys into {key, items} records in first-seen order.",
 	} {
-		add(name, []string{"items", "fn"}, doc, func(ctx context.Context, args []value) (value, error) {
-			return builtinListOp(ctx, name, args)
+		addSession(name, []string{"items", "fn"}, doc, func(ctx context.Context, s *session, args []value) (value, error) {
+			return builtinListOp(ctx, s, name, args)
 		})
 	}
 
@@ -64,7 +73,7 @@ func initBuiltins() map[string]*function {
 	add("sum", []string{"items"}, "Sum numbers; empty lists yield 0.", builtinSum)
 	add("age", []string{"timestamp"}, "Whole seconds since a time or RFC 3339 timestamp; future is negative.", builtinAge)
 	add("assert", []string{"condition", "message"}, "Return nil on true; otherwise fail with message.", builtinAssert)
-	add("take", []string{"items", "n"}, "First n items.", builtinTake)
+	addSession("take", []string{"items", "n"}, "First n items.", builtinTake)
 	add("count", []string{"items"}, "Count items, entries, fields, bytes, or Unicode characters.", builtinCount)
 	add("keys", []string{"value"}, "List record field names or map keys.", builtinKeys)
 	add("parseJSON", []string{"text"}, "Parse JSON without losing integer precision.", builtinParseJSON)
@@ -76,22 +85,43 @@ func initBuiltins() map[string]*function {
 	return funcs
 }
 
-func builtinListOp(ctx context.Context, name string, args []value) (value, error) {
-	xs, ok := args[0].data.([]value)
+func resolveListArg(ctx context.Context, s *session, v value) (value, error) {
+	switch v.data.(type) {
+	case *promise, *deferredUnary, *deferredBinary:
+		if s != nil {
+			return s.resolve(ctx, v)
+		}
+	}
+	return v, nil
+}
+
+func builtinListOp(ctx context.Context, s *session, name string, args []value) (value, error) {
+	listVal, err := resolveListArg(ctx, s, args[0])
+	if err != nil {
+		return value{}, err
+	}
+	fnVal := args[1]
+	if s != nil {
+		fnVal, err = s.resolve(ctx, fnVal)
+		if err != nil {
+			return value{}, err
+		}
+	}
+	xs, ok := listVal.data.([]value)
 	if !ok {
 		return value{}, fmt.Errorf("%s: expected a list", name)
 	}
-	fn, ok := args[1].data.(*function)
+	fn, ok := fnVal.data.(*function)
 	if !ok || len(fn.params) != 1 {
 		return value{}, fmt.Errorf("%s: expected a function of one argument", name)
 	}
 	switch name {
 	case "sortBy":
-		return sortList(ctx, xs, fn)
+		return sortList(ctx, s, xs, fn)
 	case "uniqueBy", "groupBy":
-		return groupList(ctx, name, xs, fn)
+		return groupList(ctx, s, name, xs, fn)
 	default:
-		return walkList(ctx, name, xs, fn)
+		return walkList(ctx, s, name, xs, fn)
 	}
 }
 
@@ -173,12 +203,23 @@ func builtinAssert(_ context.Context, args []value) (value, error) {
 	return value{}, nil
 }
 
-func builtinTake(_ context.Context, args []value) (value, error) {
-	xs, ok := args[0].data.([]value)
+func builtinTake(ctx context.Context, s *session, args []value) (value, error) {
+	listVal, err := resolveListArg(ctx, s, args[0])
+	if err != nil {
+		return value{}, err
+	}
+	nVal := args[1]
+	if s != nil {
+		nVal, err = s.resolve(ctx, nVal)
+		if err != nil {
+			return value{}, err
+		}
+	}
+	xs, ok := listVal.data.([]value)
 	if !ok {
 		return value{}, fmt.Errorf("take: expected a list")
 	}
-	n, ok := args[1].data.(*big.Int)
+	n, ok := nVal.data.(*big.Int)
 	if !ok || n.Sign() < 0 || !n.IsInt64() {
 		return value{}, fmt.Errorf("take: expected a nonnegative integer")
 	}
@@ -290,24 +331,69 @@ func builtinNow(_ context.Context, _ []value) (value, error) {
 	}, nil
 }
 
-func walkList(ctx context.Context, name string, xs []value, fn *function) (value, error) {
-	var out []value
-	if name == "map" || name == "filter" {
-		out = make([]value, 0, len(xs))
+func walkList(ctx context.Context, s *session, name string, xs []value, fn *function) (value, error) {
+	if name == "map" {
+		out := make([]value, 0, len(xs))
+		for _, x := range xs {
+			if err := ctx.Err(); err != nil {
+				return value{}, err
+			}
+			v, err := fn.call(ctx, s, []value{x})
+			if err != nil {
+				return value{}, err
+			}
+			out = append(out, v)
+		}
+		return value{data: out}, nil
 	}
+
+	if name == "filter" {
+		preds := make([]value, len(xs))
+		for i, x := range xs {
+			if err := ctx.Err(); err != nil {
+				return value{}, err
+			}
+			v, err := fn.call(ctx, s, []value{x})
+			if err != nil {
+				return value{}, err
+			}
+			preds[i] = v
+		}
+		if s != nil {
+			var err error
+			preds, err = s.resolveAll(ctx, preds)
+			if err != nil {
+				return value{}, err
+			}
+		}
+		out := make([]value, 0, len(xs))
+		for i, v := range preds {
+			b, ok := v.data.(bool)
+			if !ok {
+				return value{}, fmt.Errorf("%s: predicate must return bool", name)
+			}
+			if b {
+				out = append(out, xs[i])
+			}
+		}
+		return value{data: out}, nil
+	}
+
+	// find, any, and all short-circuit; resolve each predicate before evaluating the next item.
 	for _, x := range xs {
 		if err := ctx.Err(); err != nil {
 			return value{}, err
 		}
-		v, err := fn.call(ctx, []value{x})
+		v, err := fn.call(ctx, s, []value{x})
 		if err != nil {
 			return value{}, err
 		}
-		if name == "map" {
-			out = append(out, v)
-			continue
+		if s != nil {
+			v, err = s.resolve(ctx, v)
+			if err != nil {
+				return value{}, err
+			}
 		}
-
 		b, ok := v.data.(bool)
 		if !ok {
 			return value{}, fmt.Errorf("%s: predicate must return bool", name)
@@ -318,26 +404,17 @@ func walkList(ctx context.Context, name string, xs []value, fn *function) (value
 		if name == "any" && b || name == "all" && !b {
 			return v, nil
 		}
-		if name == "filter" && b {
-			out = append(out, x)
-		}
 	}
 
-	switch name {
-	case "find":
+	if name == "find" {
 		return value{}, nil
-	case "any", "all":
-		return value{
-			data: name == "all",
-		}, nil
-	default:
-		return value{
-			data: out,
-		}, nil
 	}
+	return value{
+		data: name == "all",
+	}, nil
 }
 
-func sortList(ctx context.Context, xs []value, fn *function) (value, error) {
+func sortList(ctx context.Context, s *session, xs []value, fn *function) (value, error) {
 	var (
 		keys  = make([]value, len(xs))
 		order = make([]int, len(xs))
@@ -346,12 +423,19 @@ func sortList(ctx context.Context, xs []value, fn *function) (value, error) {
 		if err := ctx.Err(); err != nil {
 			return value{}, err
 		}
-		v, err := fn.call(ctx, []value{x})
+		v, err := fn.call(ctx, s, []value{x})
 		if err != nil {
 			return value{}, err
 		}
 		keys[i] = v
 		order[i] = i
+	}
+	if s != nil {
+		var err error
+		keys, err = s.resolveAll(ctx, keys)
+		if err != nil {
+			return value{}, err
+		}
 	}
 
 	var sortErr error
@@ -375,7 +459,26 @@ func sortList(ctx context.Context, xs []value, fn *function) (value, error) {
 	}, nil
 }
 
-func groupList(ctx context.Context, name string, xs []value, fn *function) (value, error) {
+func groupList(ctx context.Context, s *session, name string, xs []value, fn *function) (value, error) {
+	rawKeys := make([]value, len(xs))
+	for i, x := range xs {
+		if err := ctx.Err(); err != nil {
+			return value{}, err
+		}
+		v, err := fn.call(ctx, s, []value{x})
+		if err != nil {
+			return value{}, err
+		}
+		rawKeys[i] = v
+	}
+	if s != nil {
+		var err error
+		rawKeys, err = s.resolveAll(ctx, rawKeys)
+		if err != nil {
+			return value{}, err
+		}
+	}
+
 	var (
 		group      = name == "groupBy"
 		keys       = make([]value, 0, len(xs))
@@ -388,14 +491,11 @@ func groupList(ctx context.Context, name string, xs []value, fn *function) (valu
 		groups = make([][]value, 0, len(xs))
 	}
 
-	for _, x := range xs {
+	for i, x := range xs {
 		if err := ctx.Err(); err != nil {
 			return value{}, err
 		}
-		v, err := fn.call(ctx, []value{x})
-		if err != nil {
-			return value{}, err
-		}
+		v := rawKeys[i]
 		if !equal(v, v) {
 			return value{}, fmt.Errorf("%s: key must support equality", name)
 		}

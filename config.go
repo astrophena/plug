@@ -18,6 +18,7 @@ const (
 	DefaultMaxListElements    uint32 = 1 << 20
 	DefaultMaxDecodeBytes     uint64 = plugimpl.DefaultMaxDecodeBytes
 	DefaultMaxConcurrentCalls uint32 = 100
+	DefaultMaxPipelineSteps   uint32 = 64
 )
 
 // Limits bounds resource use for binary calls.
@@ -37,6 +38,9 @@ type Limits struct {
 
 	// MaxConcurrentCalls limits active calls per server connection.
 	MaxConcurrentCalls uint32
+
+	// MaxPipelineSteps limits the number of steps in a single pipeline.
+	MaxPipelineSteps uint32
 }
 
 // ErrorStage identifies where a runtime error occurred.
@@ -191,6 +195,9 @@ func prepareSchema(schema *Schema, limits Limits) (*Schema, Limits, error) {
 	}
 	if limits.MaxConcurrentCalls == 0 {
 		limits.MaxConcurrentCalls = DefaultMaxConcurrentCalls
+	}
+	if limits.MaxPipelineSteps == 0 {
+		limits.MaxPipelineSteps = DefaultMaxPipelineSteps
 	}
 	if limits.MaxFrameSize < minReqFrame {
 		return nil, Limits{}, fmt.Errorf("plug: maximum frame size %d is smaller than request header size %d", limits.MaxFrameSize, minReqFrame)

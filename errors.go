@@ -15,6 +15,8 @@ const (
 	ErrorUnauthenticated
 	ErrorPermissionDenied
 	ErrorUnimplemented
+	ErrorPipeline
+	ErrorDependencyFailed
 )
 
 func (c ErrorCode) String() string {
@@ -29,6 +31,10 @@ func (c ErrorCode) String() string {
 		return "permission_denied"
 	case ErrorUnimplemented:
 		return "unimplemented"
+	case ErrorPipeline:
+		return "pipeline"
+	case ErrorDependencyFailed:
+		return "dependency_failed"
 	default:
 		return fmt.Sprintf("error(%d)", uint32(c))
 	}

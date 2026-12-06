@@ -11,10 +11,11 @@ _ holds the last successful result. x | f(y) means f(x, y).
 nil and null both mean a missing value. JSON uses null.
 Pipelines work on fetched values; they do not fetch more pages.
 
-  :help [NAME]  help for a method, type, or function
-  :schema       show the schema
-  :vars         show user bindings
-  :quit         exit
+  :help [NAME]    help for a method, type, or function
+  :schema         show the schema
+  :vars           show user bindings
+  :trace [on|off] toggle RPC request and pipeline tracing
+  :quit           exit
 
 Ctrl-C cancels input or evaluation; Ctrl-D exits. Ctrl-R searches history.
 Use purl -help for endpoints, flags, paging, and history settings.

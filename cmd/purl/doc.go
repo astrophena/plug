@@ -23,11 +23,13 @@ header. Raw methods are not supported.
 # Interactive use
 
 Tab completes methods and arguments. :help shows methods, types, and builtins;
-:schema shows the schema; :vars lists bindings; :quit exits. Ctrl-R searches
-history, Ctrl-C cancels input or evaluation, and Ctrl-D exits.
+:schema shows the schema; :vars lists bindings; :trace toggles RPC and pipeline
+tracing; :quit exits. Ctrl-R searches history, Ctrl-C cancels input or
+evaluation, and Ctrl-D exits.
 
 Long output uses $PAGER or less -FRX. NO_PAGER disables paging, and NO_COLOR
 disables highlighting. -json writes complete JSON without tables or annotations.
+-trace prints network request counts, pipelined calls, and latencies to stderr.
 
 History is stored with mode 0600 at $XDG_STATE_HOME/purl/history, falling back to
 $HOME/.local/state/purl/history. It may contain secrets. Start input with a space

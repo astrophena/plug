@@ -26,9 +26,9 @@ func TestHandshakeEncoding(t *testing.T) {
 		fingerprint[i] = byte(32 + i)
 	}
 	for name, tc := range map[string]struct {
-		inspect          bool
-		strict, compress bool
-		flags            byte
+		inspect                     bool
+		strict, compress, pipelines bool
+		flags                       byte
 	}{
 		"call": {},
 		"strict": {
@@ -38,6 +38,16 @@ func TestHandshakeEncoding(t *testing.T) {
 		"compressed": {
 			compress: true,
 			flags:    4,
+		},
+		"pipelines": {
+			pipelines: true,
+			flags:     8,
+		},
+		"all call flags": {
+			strict:    true,
+			compress:  true,
+			pipelines: true,
+			flags:     2 | 4 | 8,
 		},
 		"inspect": {
 			inspect: true,
@@ -50,7 +60,7 @@ func TestHandshakeEncoding(t *testing.T) {
 			if tc.inspect {
 				err = writeInspectHello(conn)
 			} else {
-				err = writeCallHello(conn, tc.strict, tc.compress, family, fingerprint)
+				err = writeCallHello(conn, tc.strict, tc.compress, tc.pipelines, family, fingerprint)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -69,6 +79,7 @@ func TestHandshakeEncoding(t *testing.T) {
 			testutil.AssertEqual(t, got.version, wireVersion)
 			testutil.AssertEqual(t, got.strict, tc.strict)
 			testutil.AssertEqual(t, got.compression, tc.compress)
+			testutil.AssertEqual(t, got.pipelines, tc.pipelines)
 			if !tc.inspect {
 				testutil.AssertEqual(t, got.family, [hashPrefixSize]byte(family[:hashPrefixSize]))
 				testutil.AssertEqual(t, got.fingerprint, [hashPrefixSize]byte(fingerprint[:hashPrefixSize]))

@@ -126,7 +126,7 @@ func (s *session) complete(line string) ([]string, string) {
 			}
 		} else {
 			prefix = strings.TrimSpace(line)
-			candidates = []string{":help", ":schema", ":vars", ":quit"}
+			candidates = []string{":help", ":schema", ":vars", ":trace", ":quit"}
 		}
 	} else if head, ok := strings.CutSuffix(before, "."); ok {
 		source := exprTail(head)

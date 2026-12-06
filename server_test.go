@@ -460,7 +460,7 @@ func cancelPeer(t *testing.T, limit uint32, h func(context.Context, uint32) (uin
 	}
 
 	peer := serveConn(t, s)
-	if _, err := clientHandshake(t.Context(), peer, sch, false, false); err != nil {
+	if _, _, err := clientHandshake(t.Context(), peer, sch, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	return newFramer(peer, peer, s.Limits(), false), events

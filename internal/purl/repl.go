@@ -312,6 +312,11 @@ func (c *Command) runREPLInput(sessionCtx, inputCtx context.Context, s *session,
 			v, show, err = s.execute(stmtCtx, st)
 			stopStmt()
 			if err != nil {
+				if s.trace {
+					if traceText := formatTrace(s.lastTrace, d.color); traceText != "" {
+						_, _ = io.WriteString(stderr, traceText)
+					}
+				}
 				break
 			}
 
@@ -320,6 +325,11 @@ func (c *Command) runREPLInput(sessionCtx, inputCtx context.Context, s *session,
 					err = c.print(out, v)
 				} else {
 					err = d.value(sessionCtx, v)
+				}
+				if err == nil && s.trace {
+					if traceText := formatTrace(s.lastTrace, d.color); traceText != "" {
+						_, err = io.WriteString(stderr, traceText)
+					}
 				}
 			} else if !c.json {
 				_, err = fmt.Fprintf(out, "%s (deferred)\n", st.name)
@@ -356,10 +366,11 @@ _ holds the last successful result. x | f(y) means f(x, y).
 nil and null both mean a missing value. JSON uses null.
 Pipelines work on fetched values; they do not fetch more pages.
 
-  :help [NAME]  help for a method, type, or function
-  :schema       show the schema
-  :vars         show user bindings
-  :quit         exit
+  :help [NAME]    help for a method, type, or function
+  :schema         show the schema
+  :vars           show user bindings
+  :trace [on|off] toggle RPC request and pipeline tracing
+  :quit           exit
 
 Ctrl-C cancels input or evaluation; Ctrl-D exits. Ctrl-R searches history.
 Use purl -help for endpoints, flags, paging, and history settings.
@@ -373,6 +384,27 @@ func (s *session) command(source string) (string, bool, error) {
 	}
 	var text string
 	switch parts[0] {
+	case ":trace":
+		switch len(parts) {
+		case 1:
+			s.trace = !s.trace
+		case 2:
+			switch parts[1] {
+			case "on":
+				s.trace = true
+			case "off":
+				s.trace = false
+			default:
+				return "", false, fmt.Errorf("usage: :trace [on|off]")
+			}
+		default:
+			return "", false, fmt.Errorf("usage: :trace [on|off]")
+		}
+		if s.trace {
+			text = "tracing enabled\n"
+		} else {
+			text = "tracing disabled\n"
+		}
 	case ":quit":
 		if len(parts) != 1 {
 			return "", false, fmt.Errorf("usage: :quit")

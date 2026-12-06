@@ -22,9 +22,10 @@ const (
 	hashPrefixSize  = 16
 	callHelloSize   = helloHeaderSize + 2*hashPrefixSize
 
-	flagInspect = 1 << 0
-	flagStrict  = 1 << 1
-	flagZstd    = 1 << 2
+	flagInspect  = 1 << 0
+	flagStrict   = 1 << 1
+	flagZstd     = 1 << 2
+	flagPipeline = 1 << 3
 )
 
 var wireMagic = [4]byte{'P', 'L', 'U', 'G'}
@@ -38,13 +39,17 @@ const (
 	statusNoZstd
 )
 
-var errNoZstd = errors.New("plug: compression is unsupported")
+var (
+	errNoZstd     = errors.New("plug: compression is unsupported")
+	errNoPipeline = errors.New("plug: pipelines are unsupported")
+)
 
 type clientHello struct {
 	version     byte
 	inspect     bool
 	strict      bool
 	compression bool
+	pipelines   bool
 	family      [hashPrefixSize]byte
 	fingerprint [hashPrefixSize]byte
 }
@@ -58,7 +63,7 @@ func readClientHello(conn net.Conn) (clientHello, error) {
 		return clientHello{}, fmt.Errorf("plug: invalid wire magic %q", header[:4])
 	}
 	flags := header[5]
-	if flags&^(flagInspect|flagStrict|flagZstd) != 0 {
+	if flags&^(flagInspect|flagStrict|flagZstd|flagPipeline) != 0 {
 		return clientHello{}, fmt.Errorf("plug: unknown client handshake flags 0x%02x", flags)
 	}
 	result := clientHello{
@@ -66,9 +71,10 @@ func readClientHello(conn net.Conn) (clientHello, error) {
 		inspect:     flags&flagInspect != 0,
 		strict:      flags&flagStrict != 0,
 		compression: flags&flagZstd != 0,
+		pipelines:   flags&flagPipeline != 0,
 	}
 	if result.inspect {
-		if result.strict || result.compression {
+		if result.strict || result.compression || result.pipelines {
 			return clientHello{}, fmt.Errorf("plug: inspect handshake uses call-only flags")
 		}
 		return result, nil
@@ -88,7 +94,7 @@ func writeInspectHello(conn net.Conn) error {
 	return err
 }
 
-func writeCallHello(conn net.Conn, strict, compression bool, family, fingerprint [32]byte) error {
+func writeCallHello(conn net.Conn, strict, compression, pipelines bool, family, fingerprint [32]byte) error {
 	var data [callHelloSize]byte
 	copy(data[:4], wireMagic[:])
 	data[4] = wireVersion
@@ -97,6 +103,9 @@ func writeCallHello(conn net.Conn, strict, compression bool, family, fingerprint
 	}
 	if compression {
 		data[5] |= flagZstd
+	}
+	if pipelines {
+		data[5] |= flagPipeline
 	}
 	copy(data[helloHeaderSize:], family[:hashPrefixSize])
 	copy(data[helloHeaderSize+hashPrefixSize:], fingerprint[:hashPrefixSize])
@@ -149,20 +158,28 @@ func readServerDescription(conn net.Conn) (RemoteSchema, error) {
 	return remote, nil
 }
 
-func clientHandshake(ctx context.Context, conn net.Conn, schema *Schema, strict, compression bool) (bool, error) {
-	wrapZstdErr := func(err error) error {
-		if compression && ctx.Err() == nil {
+func clientHandshake(ctx context.Context, conn net.Conn, schema *Schema, strict, compression, pipelines bool) (bool, bool, error) {
+	wrapFlagErr := func(err error) error {
+		if ctx.Err() != nil {
+			return err
+		}
+		// An older peer closes the connection on unknown client hello flags.
+		// Prefer falling back from pipelines first so compression stays active when supported.
+		if pipelines {
+			return errors.Join(errNoPipeline, err)
+		}
+		if compression {
 			return errors.Join(errNoZstd, err)
 		}
 		return err
 	}
 	err := runConnIO(ctx, conn, func() error {
-		if err := writeCallHello(conn, strict, compression, schema.Family, schema.Fingerprint); err != nil {
-			return wrapZstdErr(err)
+		if err := writeCallHello(conn, strict, compression, pipelines, schema.Family, schema.Fingerprint); err != nil {
+			return wrapFlagErr(err)
 		}
 		status, err := readServerStatus(conn)
 		if err != nil {
-			return wrapZstdErr(err)
+			return wrapFlagErr(err)
 		}
 		if status == statusOK {
 			return nil
@@ -194,7 +211,7 @@ func clientHandshake(ctx context.Context, conn net.Conn, schema *Schema, strict,
 			return fmt.Errorf("plug: unknown handshake status %d", status)
 		}
 	})
-	return compression && err == nil, err
+	return compression && err == nil, pipelines && err == nil, err
 }
 
 func readStreamUvarint(r io.Reader) (uint64, error) {
