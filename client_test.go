@@ -238,6 +238,7 @@ func TestDialFallback(t *testing.T) {
 			return serveConn(t, s), nil
 		}, s.Schema(), ClientOptions{
 			Compression: true,
+			Pipelines:   true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -302,6 +303,7 @@ func TestDialLegacyServerFallback(t *testing.T) {
 					return clientConn, nil
 				}, s.Schema(), ClientOptions{
 					Compression: tc.clientZstd,
+					Pipelines:   true,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -318,6 +320,44 @@ func TestDialLegacyServerFallback(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestNewClientConservativeDefault(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, m := echoServer(t, nil, ServerOptions{})
+		clientConn, serverConn := net.Pipe()
+		go func() {
+			// Simulate a pre-pipeline server that closes on unknown flag bit 3.
+			var hdr [helloHeaderSize]byte
+			if _, err := io.ReadFull(serverConn, hdr[:]); err != nil {
+				serverConn.Close()
+				return
+			}
+			if hdr[5]&flagPipeline != 0 {
+				serverConn.Close()
+				return
+			}
+			s.ServeConn(t.Context(), &prefixConn{
+				Conn:   serverConn,
+				prefix: hdr[:],
+			})
+		}()
+
+		// Default ClientOptions does not negotiate pipelines, so single-connection
+		// callers like NewClient remain compatible with pre-pipeline servers.
+		c, err := NewClient(t.Context(), clientConn, s.Schema(), ClientOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+
+		testutil.AssertEqual(t, c.SupportsPipelines(), false)
+		got, err := c.Call(t.Context(), m, "ok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.AssertEqual(t, got, "ok")
+	})
 }
 
 type prefixConn struct {

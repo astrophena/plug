@@ -171,6 +171,8 @@ Receivers must reject invalid compressed data, size mismatches, or compressed/de
 
 When the client negotiates bit 3 (`Pipelines`) in the call hello,
 it may send `Pipeline` frames (kind `6`) containing a topologically ordered DAG of calls to run on the server in one round trip.
+Clients that do not know whether the server supports bit 3 should leave bit 3 clear unless they can reconnect without it,
+because older servers close connections on unknown handshake flags.
 `Pipeline` frames are forbidden unless bit 3 was negotiated,
 and raw methods cannot be called in a pipeline.
 

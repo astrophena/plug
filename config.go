@@ -122,6 +122,11 @@ type ClientOptions struct {
 	// See [DialFunc] for fallback behavior.
 	Compression bool
 
+	// Pipelines requests Plug Pipelines (promise pipelining).
+	// It is disabled by default so [NewClient] stays compatible with older servers.
+	// See [DialFunc] for fallback behavior.
+	Pipelines bool
+
 	// StrictSchema requires matching schema fingerprints.
 	StrictSchema bool
 }

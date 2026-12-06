@@ -62,10 +62,6 @@ type Client struct {
 // NewClient performs the handshake on conn and takes ownership of it.
 // It keeps an independent copy of schema.
 func NewClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOptions) (*Client, error) {
-	return newClient(ctx, conn, schema, opts, true)
-}
-
-func newClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOptions, requestPipelines bool) (*Client, error) {
 	if conn == nil {
 		return nil, fmt.Errorf("plug: connection is nil")
 	}
@@ -74,7 +70,7 @@ func newClient(ctx context.Context, conn net.Conn, schema *Schema, opts ClientOp
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
-	compression, pipelines, err := clientHandshake(ctx, conn, schema, opts.StrictSchema, opts.Compression, requestPipelines)
+	compression, pipelines, err := clientHandshake(ctx, conn, schema, opts.StrictSchema, opts.Compression, opts.Pipelines)
 	if err != nil {
 		return nil, errors.Join(err, conn.Close())
 	}
@@ -118,18 +114,17 @@ func DialFunc(ctx context.Context, dial func(context.Context) (net.Conn, error),
 		return nil, fmt.Errorf("plug: dial function is nil")
 	}
 
-	pipelines := true
 	for {
 		conn, err := dial(ctx)
 		if err != nil {
 			return nil, err
 		}
-		c, err := newClient(ctx, conn, schema, opts, pipelines)
+		c, err := NewClient(ctx, conn, schema, opts)
 		if err == nil {
 			return c, nil
 		}
-		if pipelines && errors.Is(err, errNoPipeline) {
-			pipelines = false
+		if opts.Pipelines && errors.Is(err, errNoPipeline) {
+			opts.Pipelines = false
 			continue
 		}
 		if opts.Compression && errors.Is(err, errNoZstd) {

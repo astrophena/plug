@@ -460,7 +460,10 @@ func TestPipelineDiamondParallel(t *testing.T) {
 
 		rawConn := serveConn(t, s)
 		counted := &countingConn{Conn: rawConn}
-		c, err := NewClient(t.Context(), counted, s.Schema(), ClientOptions{Compression: true})
+		c, err := NewClient(t.Context(), counted, s.Schema(), ClientOptions{
+			Compression: true,
+			Pipelines:   true,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -530,7 +533,7 @@ func TestPipelineDiamondParallel(t *testing.T) {
 func TestPipelineGenericsSumsAndOptionals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, rpcs := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
-		c := connect(t, s, ClientOptions{})
+		c := connect(t, s, ClientOptions{Pipelines: true})
 
 		// Chain generic Page<User> pagination via optional Cursor?, plus sum Role.level extraction.
 		p := c.Pipeline()
@@ -587,7 +590,7 @@ func TestPipelineNestedRecordLengthAndErrors(t *testing.T) {
 				return fmt.Sprintf("%s:%s", req.Title, a.Name), nil
 			},
 		})
-		c := connect(t, s, ClientOptions{})
+		c := connect(t, s, ClientOptions{Pipelines: true})
 
 		// Construct an optional nested User record inside saveNote using BeginLengthOp/EndLengthOp.
 		p := c.Pipeline()
@@ -650,7 +653,7 @@ func TestPipelineMaxConcurrentCallsNoDeadlock(t *testing.T) {
 		s, rpcs := newPipelineTestServer(t, ServerOptions{
 			Limits: Limits{MaxConcurrentCalls: 1},
 		}, pipeHandlers{})
-		c := connect(t, s, ClientOptions{})
+		c := connect(t, s, ClientOptions{Pipelines: true})
 
 		// 5 sequential dependent steps with MaxConcurrentCalls == 1 must complete without deadlocking.
 		p := c.Pipeline()
@@ -684,7 +687,7 @@ func TestPipelineCancellationAndShutdown(t *testing.T) {
 				return 0, ctx.Err()
 			},
 		})
-		c := connect(t, s, ClientOptions{})
+		c := connect(t, s, ClientOptions{Pipelines: true})
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -716,12 +719,8 @@ func TestPipelineCancellationAndShutdown(t *testing.T) {
 func TestPipelineClientFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, rpcs := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
-		// Connect with requestPipelines = false to exercise client-side sequential fallback.
-		c, err := newClient(t.Context(), serveConn(t, s), s.Schema(), ClientOptions{}, false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
+		// Default ClientOptions leaves Pipelines disabled, exercising client-side sequential fallback.
+		c := connect(t, s, ClientOptions{})
 		testutil.AssertEqual(t, c.SupportsPipelines(), false)
 
 		p := c.Pipeline()
@@ -740,11 +739,26 @@ func TestPipelineClientFallback(t *testing.T) {
 	})
 }
 
+func serveRejectConn(t testing.TB, s *Server) (net.Conn, <-chan error) {
+	t.Helper()
+	var (
+		conn, peer = net.Pipe()
+		done       = make(chan error, 1)
+		wg         sync.WaitGroup
+	)
+	t.Cleanup(func() {
+		peer.Close()
+		wg.Wait()
+	})
+	wg.Go(func() { done <- s.ServeConn(t.Context(), conn) })
+	return peer, done
+}
+
 func TestPipelineSecurityAndLimits(t *testing.T) {
 	t.Run("unnegotiated rejected", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s, _ := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
-			peer := serveConn(t, s)
+			peer, done := serveRejectConn(t, s)
 			if _, _, err := clientHandshake(t.Context(), peer, s.Schema(), false, false, false); err != nil {
 				t.Fatal(err)
 			}
@@ -758,13 +772,16 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 			}
 			testutil.AssertEqual(t, fr.kind, frameProtocolError)
 			testutil.AssertEqual(t, ErrorCode(fr.code), ErrorBadRequest)
+			if err := <-done; err == nil {
+				t.Fatal("expected ServeConn error")
+			}
 		})
 	})
 
 	t.Run("raw method rejected", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s, _ := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
-			peer := serveConn(t, s)
+			peer, done := serveRejectConn(t, s)
 			if _, _, err := clientHandshake(t.Context(), peer, s.Schema(), false, false, true); err != nil {
 				t.Fatal(err)
 			}
@@ -785,6 +802,9 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 			}
 			testutil.AssertEqual(t, fr.kind, frameProtocolError)
 			testutil.AssertEqual(t, ErrorCode(fr.code), ErrorBadRequest)
+			if err := <-done; err == nil {
+				t.Fatal("expected ServeConn error")
+			}
 		})
 	})
 
@@ -797,7 +817,10 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 					return pipeUser{ID: id, Name: strings.Repeat("a", 200), Role: &pipeGuest{}}, nil
 				},
 			})
-			c := connect(t, s, ClientOptions{Limits: Limits{MaxFrameSize: 512}})
+			c := connect(t, s, ClientOptions{
+				Pipelines: true,
+				Limits:    Limits{MaxFrameSize: 512},
+			})
 
 			p := c.Pipeline()
 			u := p.Call(rpcs.getUser, 1)

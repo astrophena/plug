@@ -202,7 +202,10 @@ greeter.saveGreeting(id: "hi-" + u.name, translations: {"en": "ok"}).id
 
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			s, calls, writes := countedSession(t, plug.ClientOptions{Compression: true}, false)
+			s, calls, writes := countedSession(t, plug.ClientOptions{
+				Compression: true,
+				Pipelines:   true,
+			}, false)
 			v, err := evaluate(t, s, tc.source)
 			if err != nil {
 				t.Fatal(err)
@@ -215,7 +218,7 @@ greeter.saveGreeting(id: "hi-" + u.name, translations: {"en": "ok"}).id
 }
 
 func TestPurlPipelinedBindingCaching(t *testing.T) {
-	s, calls, writes := countedSession(t, plug.ClientOptions{}, false)
+	s, calls, writes := countedSession(t, plug.ClientOptions{Pipelines: true}, false)
 	v, err := evaluate(t, s, `
 let users = greeter.listUsers(limit: 2)
 let firstID = users[0].id
@@ -247,7 +250,7 @@ u.name
 
 func TestPurlShortCircuitAndErrors(t *testing.T) {
 	t.Run("short-circuiting skips unevaluated RPCs", func(t *testing.T) {
-		s, calls, _ := countedSession(t, plug.ClientOptions{}, false)
+		s, calls, _ := countedSession(t, plug.ClientOptions{Pipelines: true}, false)
 		for _, src := range []string{
 			`false && (greeter.getUser(id: 1).id == 1)`,
 			`true || (greeter.getUser(id: 1).id == 1)`,
@@ -268,7 +271,7 @@ func TestPurlShortCircuitAndErrors(t *testing.T) {
 	})
 
 	t.Run("upstream error skips dependent and caches root cause", func(t *testing.T) {
-		s, calls, writes := countedSession(t, plug.ClientOptions{}, false)
+		s, calls, writes := countedSession(t, plug.ClientOptions{Pipelines: true}, false)
 		_, err := evaluate(t, s, `
 let missing = greeter.getUser(id: 0)
 let follow = greeter.getUser(id: missing.id)
@@ -293,7 +296,7 @@ follow
 	})
 
 	t.Run("runtime extraction error keeps session open and caches upstream", func(t *testing.T) {
-		s, calls, _ := countedSession(t, plug.ClientOptions{}, false)
+		s, calls, _ := countedSession(t, plug.ClientOptions{Pipelines: true}, false)
 		_, err := evaluate(t, s, `
 let users = greeter.listUsers(limit: 2)
 let u = greeter.getUser(id: users[99].id)
@@ -319,7 +322,8 @@ u
 
 func TestPurlPipelineChunking(t *testing.T) {
 	s, calls, writes := countedSession(t, plug.ClientOptions{
-		Limits: plug.Limits{MaxPipelineSteps: 2},
+		Pipelines: true,
+		Limits:    plug.Limits{MaxPipelineSteps: 2},
 	}, false)
 
 	v, err := evaluate(t, s, `[1, 2, 3, 4, 5] | map(id => greeter.getUser(id: id).id)`)
@@ -333,7 +337,7 @@ func TestPurlPipelineChunking(t *testing.T) {
 }
 
 func TestPurlLegacyServerFallback(t *testing.T) {
-	s, calls, writes := countedSession(t, plug.ClientOptions{}, true)
+	s, calls, writes := countedSession(t, plug.ClientOptions{Pipelines: true}, true)
 	testutil.AssertEqual(t, s.client.SupportsPipelines(), false)
 
 	v, err := evaluate(t, s, `
@@ -352,7 +356,7 @@ first.name
 
 func TestPurlTracer(t *testing.T) {
 	t.Run("REPL toggle and pipelined trace formatting", func(t *testing.T) {
-		s, _, _ := countedSession(t, plug.ClientOptions{}, false)
+		s, _, _ := countedSession(t, plug.ClientOptions{Pipelines: true}, false)
 
 		out, quit, err := s.command(":trace")
 		if err != nil || quit || !strings.Contains(out, "enabled") || !s.trace {

@@ -55,6 +55,7 @@ func connect(ctx context.Context, endpoint string, headers http.Header) (*sessio
 func (s *session) reconnect(ctx context.Context) error {
 	client, err := plug.DialFunc(ctx, s.dial, s.schema, plug.ClientOptions{
 		Compression:  true,
+		Pipelines:    true,
 		StrictSchema: true,
 	})
 	if err != nil {
