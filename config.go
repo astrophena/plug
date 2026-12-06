@@ -14,11 +14,14 @@ import (
 
 // Default resource limits for [Limits].
 const (
-	DefaultMaxFrameSize       uint32 = plugimpl.DefaultMaxFrameSize
-	DefaultMaxListElements    uint32 = 1 << 20
-	DefaultMaxDecodeBytes     uint64 = plugimpl.DefaultMaxDecodeBytes
-	DefaultMaxConcurrentCalls uint32 = 100
-	DefaultMaxPipelineSteps   uint32 = 64
+	DefaultMaxFrameSize             uint32 = plugimpl.DefaultMaxFrameSize
+	DefaultMaxListElements          uint32 = 1 << 20
+	DefaultMaxDecodeBytes           uint64 = plugimpl.DefaultMaxDecodeBytes
+	DefaultMaxConcurrentCalls       uint32 = 100
+	DefaultMaxConcurrentPipelines   uint32 = 16
+	DefaultMaxPipelineSteps         uint32 = 64
+	DefaultMaxPipelineOps           uint32 = 1024
+	DefaultMaxPipelineRetainedBytes uint64 = DefaultMaxDecodeBytes
 )
 
 // Limits bounds resource use for binary calls.
@@ -39,8 +42,18 @@ type Limits struct {
 	// MaxConcurrentCalls limits active calls per server connection.
 	MaxConcurrentCalls uint32
 
+	// MaxConcurrentPipelines limits active pipelines per server connection.
+	MaxConcurrentPipelines uint32
+
 	// MaxPipelineSteps limits the number of steps in a single pipeline.
 	MaxPipelineSteps uint32
+
+	// MaxPipelineOps limits the total number of template operations across all steps in a pipeline.
+	MaxPipelineOps uint32
+
+	// MaxPipelineRetainedBytes limits aggregate intermediate response bytes retained
+	// concurrently by a single pipeline while waiting for dependent steps.
+	MaxPipelineRetainedBytes uint64
 }
 
 // ErrorStage identifies where a runtime error occurred.
@@ -201,8 +214,17 @@ func prepareSchema(schema *Schema, limits Limits) (*Schema, Limits, error) {
 	if limits.MaxConcurrentCalls == 0 {
 		limits.MaxConcurrentCalls = DefaultMaxConcurrentCalls
 	}
+	if limits.MaxConcurrentPipelines == 0 {
+		limits.MaxConcurrentPipelines = DefaultMaxConcurrentPipelines
+	}
 	if limits.MaxPipelineSteps == 0 {
 		limits.MaxPipelineSteps = DefaultMaxPipelineSteps
+	}
+	if limits.MaxPipelineOps == 0 {
+		limits.MaxPipelineOps = DefaultMaxPipelineOps
+	}
+	if limits.MaxPipelineRetainedBytes == 0 {
+		limits.MaxPipelineRetainedBytes = DefaultMaxPipelineRetainedBytes
 	}
 	if limits.MaxFrameSize < minReqFrame {
 		return nil, Limits{}, fmt.Errorf("plug: maximum frame size %d is smaller than request header size %d", limits.MaxFrameSize, minReqFrame)

@@ -312,7 +312,7 @@ func (p *Pipeline) Do(ctx context.Context) error {
 		idToStep[id] = i
 	}
 
-	payload, err := encodePipelinePayload(specs, p.client.limits.MaxFrameSize)
+	payload, err := encodePipelinePayload(specs, p.client.limits.MaxFrameSize, p.client.limits.MaxPipelineOps)
 	if err != nil {
 		return err
 	}
@@ -442,7 +442,7 @@ func (s *Server) handlePipelineFrame(
 	sequence uint64,
 	principal Principal,
 ) (error, bool) {
-	steps, err := decodePipelinePayload(fr.payload, s.limits.MaxPipelineSteps)
+	steps, err := decodePipelinePayload(fr.payload, s.limits.MaxPipelineSteps, s.limits.MaxPipelineOps)
 	if err != nil {
 		return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, err.Error()), true
 	}
@@ -460,7 +460,7 @@ func (s *Server) handlePipelineFrame(
 
 	if !calls.tryAcquirePipeline() {
 		for _, id := range stepIDs {
-			if err := f.writeProtocolError(id, ErrorInternal, "maximum concurrent calls reached"); err != nil {
+			if err := f.writeProtocolError(id, ErrorInternal, "maximum concurrent pipelines reached"); err != nil {
 				return err, true
 			}
 		}
@@ -478,17 +478,26 @@ func (s *Server) handlePipelineFrame(
 		return nil, false
 	}
 
+	stepCtxs := make([]context.Context, len(steps))
+	stepCancels := make([]context.CancelFunc, len(steps))
+	for i := range steps {
+		stepCtxs[i], stepCancels[i] = context.WithCancel(pipelineCtx)
+	}
+
 	call := activeCall{
 		sequence: sequence,
 		cancel:   cancel,
 	}
-	if !calls.addPipeline(fr.requestID, stepIDs, call) {
+	if !calls.addPipeline(fr.requestID, stepIDs, call, stepCancels) {
+		for _, cancelStep := range stepCancels {
+			cancelStep()
+		}
 		calls.releasePipeline()
 		s.finishConnectionCall(cancel)
 		return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, "duplicate active request ID"), true
 	}
 
-	go s.servePipeline(pipelineCtx, conn, f, calls, fr.requestID, call, principal, steps)
+	go s.servePipeline(pipelineCtx, conn, f, calls, fr.requestID, call, principal, steps, stepCtxs, stepCancels)
 	return nil, false
 }
 
@@ -501,17 +510,26 @@ func (s *Server) servePipeline(
 	call activeCall,
 	principal Principal,
 	steps []pipelineStepSpec,
+	stepCtxs []context.Context,
+	stepCancels []context.CancelFunc,
 ) {
 	defer s.activeCalls.Done()
 	defer calls.releasePipeline()
 
 	var (
-		dependents = make([][]int, len(steps))
-		remaining  = make([]atomic.Int32, len(steps))
-		failedDep  = make([]atomic.Int32, len(steps))
-		results    = make([]callResult, len(steps))
-		responses  = make([]stepResponse, len(steps))
-		wg         sync.WaitGroup
+		dependents    = make([][]int, len(steps))
+		remaining     = make([]atomic.Int32, len(steps))
+		failedDep     = make([]atomic.Int32, len(steps))
+		depErrorCode  = make([]ErrorCode, len(steps))
+		depErrorMsg   = make([]string, len(steps))
+		results       = make([]callResult, len(steps))
+		responses     = make([]stepResponse, len(steps))
+		retained      = make([]atomic.Bool, len(steps))
+		retainedSize  = make([]int64, len(steps))
+		consumerRefs  = make([]atomic.Int32, len(steps))
+		retainedBytes atomic.Int64
+		maxRetained   = int64(min(s.limits.MaxPipelineRetainedBytes, math.MaxInt64))
+		wg            sync.WaitGroup
 	)
 	for i, step := range steps {
 		remaining[i].Store(int32(len(step.deps)))
@@ -526,8 +544,37 @@ func (s *Server) servePipeline(
 		for i := range results {
 			results[i].release()
 		}
+		for _, cancelStep := range stepCancels {
+			cancelStep()
+		}
 		calls.finishPipeline(pipelineID, call, steps)
 	}()
+
+	reserveRetained := func(size int64) bool {
+		for {
+			cur := retainedBytes.Load()
+			if size > maxRetained-cur {
+				return false
+			}
+			if retainedBytes.CompareAndSwap(cur, cur+size) {
+				return true
+			}
+		}
+	}
+	releaseDep := func(dep int) {
+		if !retained[dep].Load() {
+			return
+		}
+		if consumerRefs[dep].Add(-1) == 0 {
+			results[dep].release()
+			retainedBytes.Add(-retainedSize[dep])
+		}
+	}
+	releaseDeps := func(deps []int) {
+		for _, dep := range deps {
+			releaseDep(dep)
+		}
+	}
 
 	var runStep func(int)
 	notifyDependents := func(idx int, failed bool) {
@@ -549,22 +596,61 @@ func (s *Server) servePipeline(
 		}
 		notifyDependents(idx, true)
 	}
+	cancelStepDependents := func(idx int) {
+		if ctx.Err() == nil {
+			depErrorCode[idx] = ErrorDependencyFailed
+			depErrorMsg[idx] = fmt.Sprintf("dependency step %d canceled", idx)
+			notifyDependents(idx, true)
+		}
+	}
+	writeStepResponse := func(info Method, step pipelineStepSpec, result callResult) bool {
+		wirePayload := result.payload
+		if step.suppressResponse {
+			wirePayload = nil
+		}
+		stats, writeErr := f.writeResult(step.requestID, frameResponse, 0, wirePayload)
+		result.observe(s, stats)
+		if writeErr != nil {
+			s.reportWriteError(ctx, info, writeErr)
+			call.cancel()
+			conn.Close()
+			return false
+		}
+		return true
+	}
 
 	runStep = func(idx int) {
 		if ctx.Err() != nil {
 			return
 		}
 		step := steps[idx]
+		stepCtx := stepCtxs[idx]
 
-		if fd := failedDep[idx].Load(); fd >= 0 {
-			failStep(idx, Method{}, ErrorDependencyFailed, fmt.Sprintf("dependency step %d failed", fd))
+		if stepCtx.Err() != nil {
+			releaseDeps(step.deps)
+			cancelStepDependents(idx)
 			return
 		}
-		if !calls.acquireSlot(ctx) {
+
+		if fd := failedDep[idx].Load(); fd >= 0 {
+			releaseDeps(step.deps)
+			code := depErrorCode[fd]
+			msg := depErrorMsg[fd]
+			if code == 0 {
+				code = ErrorDependencyFailed
+				msg = fmt.Sprintf("dependency step %d failed", fd)
+			}
+			failStep(idx, Method{}, code, msg)
+			return
+		}
+		if !calls.acquireSlot(stepCtx) {
+			releaseDeps(step.deps)
+			cancelStepDependents(idx)
 			return
 		}
 
 		payload, err := assemblePipelineRequest(s.schema, step.ops, responses, s.limits)
+		releaseDeps(step.deps)
 		if err != nil {
 			calls.releaseSlot()
 			failStep(idx, Method{}, ErrorPipeline, err.Error())
@@ -587,17 +673,20 @@ func (s *Server) servePipeline(
 		}
 
 		result := invokeSafely(func() callResult {
-			return s.invokeFramed(ctx, entry, payload)
+			return s.invokeFramed(stepCtx, entry, payload)
 		})
 		calls.releaseSlot()
+
+		if !calls.finishStep(step.requestID, call.sequence) {
+			defer result.release()
+			result.observe(s, payloadStats{size: len(result.payload)})
+			cancelStepDependents(idx)
+			return
+		}
 
 		if result.kind != frameResponse {
 			defer result.release()
 			notifyDependents(idx, true)
-			if !calls.finishStep(step.requestID, call.sequence) {
-				result.observe(s, payloadStats{size: len(result.payload)})
-				return
-			}
 			stats, writeErr := f.writeResult(step.requestID, result.kind, result.code, result.payload)
 			result.observe(s, stats)
 			if writeErr != nil {
@@ -610,34 +699,36 @@ func (s *Server) servePipeline(
 		}
 
 		if len(dependents[idx]) > 0 {
-			results[idx] = result
-			responses[idx] = stepResponse{
-				typ:     entry.info.Response,
-				payload: result.payload,
+			size := int64(len(result.payload))
+			if reserveRetained(size) {
+				results[idx] = result
+				responses[idx] = stepResponse{
+					typ:     entry.info.Response,
+					payload: result.payload,
+				}
+				retainedSize[idx] = size
+				consumerRefs[idx].Store(int32(len(dependents[idx])))
+				retained[idx].Store(true)
+				if writeStepResponse(entry.info, step, result) {
+					notifyDependents(idx, false)
+				}
+				return
 			}
-			notifyDependents(idx, false)
-		} else {
 			defer result.release()
-		}
-
-		if !calls.finishStep(step.requestID, call.sequence) {
-			result.observe(s, payloadStats{size: len(result.payload)})
+			depErrorCode[idx] = ErrorPipeline
+			depErrorMsg[idx] = fmt.Sprintf("pipeline retained response bytes exceed maximum %d", s.limits.MaxPipelineRetainedBytes)
+			if writeStepResponse(entry.info, step, result) {
+				notifyDependents(idx, true)
+			}
 			return
 		}
-		wirePayload := result.payload
-		if step.suppressResponse {
-			wirePayload = nil
-		}
-		stats, writeErr := f.writeResult(step.requestID, frameResponse, 0, wirePayload)
-		result.observe(s, stats)
-		if writeErr != nil {
-			s.reportWriteError(ctx, entry.info, writeErr)
-			conn.Close()
-		}
+
+		defer result.release()
+		writeStepResponse(entry.info, step, result)
 	}
 
-	for i := range steps {
-		if remaining[i].Load() == 0 {
+	for i, step := range steps {
+		if len(step.deps) == 0 {
 			wg.Go(func() { runStep(i) })
 		}
 	}
@@ -653,13 +744,20 @@ type pipelineStepSpec struct {
 	deps             []int
 }
 
-func encodePipelinePayload(steps []pipelineStepSpec, maxFrameSize uint32) ([]byte, error) {
+func encodePipelinePayload(steps []pipelineStepSpec, maxFrameSize, maxOps uint32) ([]byte, error) {
 	if len(steps) == 0 {
 		return nil, errors.New("plug: pipeline has no steps")
 	}
 
-	buf := binary.AppendUvarint(nil, uint64(len(steps)))
+	var (
+		buf      = binary.AppendUvarint(nil, uint64(len(steps)))
+		totalOps uint64
+	)
 	for i, step := range steps {
+		totalOps += uint64(len(step.ops))
+		if totalOps > uint64(maxOps) {
+			return nil, fmt.Errorf("plug: pipeline has %d ops; maximum is %d", totalOps, maxOps)
+		}
 		var err error
 		buf, err = encodePipelineStep(buf, i, step, maxFrameSize)
 		if err != nil {
@@ -775,7 +873,7 @@ func encodePipelineOp(buf []byte, stepIdx int, op PipelineOp, lengthDepth int, m
 	return buf, lengthDepth, nil
 }
 
-func decodePipelinePayload(payload []byte, maxSteps uint32) ([]pipelineStepSpec, error) {
+func decodePipelinePayload(payload []byte, maxSteps, maxOps uint32) ([]pipelineStepSpec, error) {
 	r := wireCursor{
 		data:  payload,
 		limit: len(payload),
@@ -789,11 +887,12 @@ func decodePipelinePayload(payload []byte, maxSteps uint32) ([]pipelineStepSpec,
 	}
 
 	var (
-		steps   = make([]pipelineStepSpec, int(stepCount))
-		seenIDs = make(map[uint64]struct{}, int(stepCount))
+		steps        = make([]pipelineStepSpec, int(stepCount))
+		seenIDs      = make(map[uint64]struct{}, int(stepCount))
+		remainingOps = uint64(maxOps)
 	)
 	for i := range steps {
-		step, err := decodePipelineStep(&r, i, seenIDs)
+		step, err := decodePipelineStep(&r, i, seenIDs, maxOps, &remainingOps)
 		if err != nil {
 			return nil, err
 		}
@@ -805,7 +904,7 @@ func decodePipelinePayload(payload []byte, maxSteps uint32) ([]pipelineStepSpec,
 	return steps, nil
 }
 
-func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]struct{}) (pipelineStepSpec, error) {
+func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]struct{}, maxOps uint32, remainingOps *uint64) (pipelineStepSpec, error) {
 	reqID, err := r.uvarint()
 	if err != nil {
 		return pipelineStepSpec{}, fmt.Errorf("decode step %d request ID: %w", idx, err)
@@ -836,9 +935,13 @@ func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]struct{}) (pi
 	if err != nil {
 		return pipelineStepSpec{}, fmt.Errorf("decode step %d op count: %w", idx, err)
 	}
+	if opCount > *remainingOps {
+		return pipelineStepSpec{}, fmt.Errorf("pipeline op count exceeds maximum %d", maxOps)
+	}
 	if opCount > uint64(r.remaining()) {
 		return pipelineStepSpec{}, fmt.Errorf("step %d op count %d exceeds remaining payload", idx, opCount)
 	}
+	*remainingOps -= opCount
 
 	var (
 		ops         = make([]PipelineOp, int(opCount))

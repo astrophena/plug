@@ -424,7 +424,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 	r := bufio.NewReaderSize(conn, 32*1024)
 	f := newFramer(conn, r, s.limits, compression)
 	defer f.close()
-	calls := newConnCalls(s.limits.MaxConcurrentCalls)
+	calls := newConnCalls(s.limits.MaxConcurrentCalls, s.limits.MaxConcurrentPipelines)
 
 	var (
 		serveErr error
@@ -616,11 +616,11 @@ type activeCall struct {
 	stepIDs []uint64
 }
 
-func newConnCalls(maxConcurrent uint32) *connCalls {
+func newConnCalls(maxConcurrent, maxPipelines uint32) *connCalls {
 	return &connCalls{
 		pending:   make(map[uint64]activeCall),
 		slots:     make(chan struct{}, maxConcurrent),
-		pipelines: make(chan struct{}, maxConcurrent),
+		pipelines: make(chan struct{}, maxPipelines),
 	}
 }
 
@@ -667,7 +667,7 @@ func (a *connCalls) add(id uint64, call activeCall) bool {
 	return true
 }
 
-func (a *connCalls) addPipeline(pipelineID uint64, stepIDs []uint64, call activeCall) bool {
+func (a *connCalls) addPipeline(pipelineID uint64, stepIDs []uint64, call activeCall, stepCancels []context.CancelFunc) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, ok := a.pending[pipelineID]; ok {
@@ -680,12 +680,11 @@ func (a *connCalls) addPipeline(pipelineID uint64, stepIDs []uint64, call active
 	}
 	call.stepIDs = stepIDs
 	a.pending[pipelineID] = call
-	stepCall := activeCall{
-		sequence: call.sequence,
-		cancel:   call.cancel,
-	}
-	for _, id := range stepIDs {
-		a.pending[id] = stepCall
+	for i, id := range stepIDs {
+		a.pending[id] = activeCall{
+			sequence: call.sequence,
+			cancel:   stepCancels[i],
+		}
 	}
 	return true
 }

@@ -209,10 +209,18 @@ Each `path_seg` navigates into `source_step`'s wire-encoded response using the s
 | 3       | `MapKey` | `len:uvarint key:bytes[len]`           |
 
 Independent steps run concurrently within the connection's concurrency limit.
+Receivers enforce limits on step count, total operations across all steps, concurrent pipelines, and aggregate retained intermediate response bytes.
+Intermediate responses are retained only while dependent steps still need them and are released as soon as the step's own response is written and all dependents have assembled their requests.
+If retaining an intermediate response for dependents would exceed the retained-byte limit,
+the step's own response is still sent and its dependents fail with `Pipeline` (`6`).
+
 Each step replies with a standard `Response`, `ApplicationError`, or `ProtocolError` frame under its `step_request_id`.
 If a splice fails at runtime (out-of-range index, missing map key, nil unwrap, wrong sum variant, or incompatible type),
 the server replies with `Pipeline` (`6`) without closing the connection and skips dependent steps with `DependencyFailed` (`7`).
-Sending `Cancel` with the pipeline's `request ID` cancels all running and pending steps in that pipeline.
+Sending `Cancel` with the pipeline's `request ID` atomically cancels all running and pending steps in that pipeline and suppresses their remaining replies.
+Sending `Cancel` with a `step_request_id` cancels only that step and suppresses its reply:
+independent sibling steps continue running normally,
+while downstream dependents of the canceled step fail with `DependencyFailed` (`7`).
 
 ### Wire example
 
