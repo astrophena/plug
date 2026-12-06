@@ -53,8 +53,16 @@ All four RPC calls above execute in one round trip:
 `first` and `second` run concurrently on the server once `users` returns,
 and `users`, `first`, and `second` are cached in their bindings for later use.
 Anonymous intermediate calls suppress their response payloads on the wire when only downstream steps need them.
-Short-circuiting operations (`&&`, `||`, `find`, `any`, `all`) still evaluate strictly in order.
 Against older servers without Plug Pipelines, Purl falls back to sequential calls automatically.
+
+Evaluation order follows these rules:
+
+- Separate statements execute strictly sequentially; scripts stop at the first error.
+- Dependent calls execute strictly after their upstream dependencies; if an upstream call fails, downstream calls do not run.
+- Short-circuiting operations (`&&`, `||`, `find`, `any`, `all`) evaluate strictly left-to-right and stop at the first deciding value or error.
+- Independent sibling calls within a single expression (such as elements of a list, map, or record, operands of `+` or `==`, arguments to a call, or iterations of `map`, `filter`, `sortBy`, `uniqueBy`, and `groupBy`) may execute concurrently in one pipeline batch.
+  If mutating calls must run in a specific order or stop on an earlier error, place them in separate statements or guard them with `&&`.
+- When a batched expression fails, any lazy `let` bindings whose steps already ran in that batch cache their results or errors.
 
 Use `-trace` on the command line or `:trace` in the REPL to inspect network requests, pipelined call counts, dependencies, suppressed responses, and round-trip latency after every RPC statement.
 

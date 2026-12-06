@@ -354,6 +354,164 @@ first.name
 	testutil.AssertEqual(t, writes.Load(), int64(2))
 }
 
+func TestPurlEvaluationOrderingAndMutations(t *testing.T) {
+	newRecordingSession := func(t *testing.T) (*session, func() []string) {
+		t.Helper()
+		var (
+			mu  sync.Mutex
+			log []string
+			wg  sync.WaitGroup
+		)
+		record := func(entry string) {
+			mu.Lock()
+			log = append(log, entry)
+			mu.Unlock()
+		}
+		snapshot := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			out := make([]string, len(log))
+			copy(out, log)
+			return out
+		}
+
+		srv, err := plug.NewServer(&greeter.Schema, plug.ServerOptions{
+			Security: plug.Security{
+				Authenticate: func(context.Context, net.Conn) (plug.Principal, error) {
+					return plug.Principal{Subject: "tester"}, nil
+				},
+				Authorize: func(context.Context, plug.Principal, string, plug.Method, any) error { return nil },
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := greeter.RegisterHandlers(srv, greeter.Handlers{
+			Ping: func(context.Context) error { return nil },
+			ListGreetings: func(context.Context, greeter.ListGreetingsRequest) (greeter.Page[greeter.Greeting], error) {
+				return greeter.Page[greeter.Greeting]{}, nil
+			},
+			ListUsers: func(context.Context, greeter.ListUsersRequest) ([]greeter.User, error) {
+				return nil, nil
+			},
+			GetUser: func(_ context.Context, req greeter.GetUserRequest) (greeter.User, error) {
+				if req.ID == 0 {
+					record("getUser:0:err")
+					return greeter.User{}, &greeter.NotFound{ID: req.ID}
+				}
+				record("getUser:ok")
+				return greeter.User{
+					ID:     req.ID,
+					Name:   "Alice",
+					Labels: []string{},
+					Role:   &greeter.Guest{},
+				}, nil
+			},
+			SaveGreeting: func(_ context.Context, req greeter.SaveGreetingRequest) (greeter.Greeting, error) {
+				record("save:" + req.ID)
+				return greeter.Greeting{
+					ID:           req.ID,
+					Translations: req.Translations,
+				}, nil
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		s := newSession(nil, &greeter.Schema)
+		s.dial = func(context.Context) (net.Conn, error) {
+			c, peer := net.Pipe()
+			wg.Go(func() { srv.ServeConn(t.Context(), peer) })
+			return c, nil
+		}
+		t.Cleanup(func() {
+			if s.client != nil {
+				s.client.Close()
+			}
+			if err := srv.Shutdown(context.Background()); err != nil {
+				t.Error(err)
+			}
+			wg.Wait()
+		})
+		if err := s.reconnect(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		testutil.AssertEqual(t, s.client.SupportsPipelines(), true)
+		return s, snapshot
+	}
+
+	t.Run("separate statements execute strictly sequentially and stop on error", func(t *testing.T) {
+		s, snapshot := newRecordingSession(t)
+		_, err := evaluate(t, s, `
+greeter.saveGreeting(id: "first", translations: {"en": "1"})
+greeter.saveGreeting(id: "second", translations: {"en": "2"})
+greeter.getUser(id: 0)
+greeter.saveGreeting(id: "third", translations: {"en": "3"})
+`)
+		if _, ok := errors.AsType[*appError](err); !ok {
+			t.Fatalf("err = %v; want appError", err)
+		}
+		testutil.AssertEqual(t, snapshot(), []string{"save:first", "save:second", "getUser:0:err"})
+	})
+
+	t.Run("dependent mutation skips on upstream failure", func(t *testing.T) {
+		s, snapshot := newRecordingSession(t)
+		_, err := evaluate(t, s, `
+let u = greeter.getUser(id: 0)
+greeter.saveGreeting(id: u.name, translations: {"en": "hi"})
+`)
+		if _, ok := errors.AsType[*appError](err); !ok {
+			t.Fatalf("err = %v; want appError", err)
+		}
+		testutil.AssertEqual(t, snapshot(), []string{"getUser:0:err"})
+	})
+
+	t.Run("short-circuiting guards side effects", func(t *testing.T) {
+		s, snapshot := newRecordingSession(t)
+		v, err := evaluate(t, s, `
+(greeter.getUser(id: 1).id == 999) && (greeter.saveGreeting(id: "skipped", translations: {"en": "no"}).id == "skipped")
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.AssertEqual(t, format(v, 0), "false")
+		testutil.AssertEqual(t, snapshot(), []string{"getUser:ok"})
+
+		_, err = evaluate(t, s, `
+(greeter.getUser(id: 0).id == 1) && (greeter.saveGreeting(id: "skipped2", translations: {"en": "no"}).id == "skipped2")
+`)
+		if _, ok := errors.AsType[*appError](err); !ok {
+			t.Fatalf("err = %v; want appError", err)
+		}
+		testutil.AssertEqual(t, snapshot(), []string{"getUser:ok", "getUser:0:err"})
+	})
+
+	t.Run("sibling error propagation caches completed sibling bindings", func(t *testing.T) {
+		s, calls, writes := countedSession(t, plug.ClientOptions{Pipelines: true}, false)
+		_, err := evaluate(t, s, `
+let missing = greeter.getUser(id: 0)
+let okUser = greeter.getUser(id: 1)
+[missing, okUser]
+`)
+		if _, ok := errors.AsType[*appError](err); !ok {
+			t.Fatalf("err = %v; want appError", err)
+		}
+		testutil.AssertEqual(t, calls.Load(), int64(2))
+		testutil.AssertEqual(t, writes.Load(), int64(1))
+
+		// Both bindings were cached from the single pipeline batch (0 additional calls).
+		v, err := evaluate(t, s, "okUser.name")
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.AssertEqual(t, format(v, 0), `"Alice"`)
+		if _, err := evaluate(t, s, "missing"); err == nil {
+			t.Fatal("expected cached error for missing")
+		}
+		testutil.AssertEqual(t, calls.Load(), int64(2))
+	})
+}
+
 func TestPurlTracer(t *testing.T) {
 	t.Run("REPL toggle and pipelined trace formatting", func(t *testing.T) {
 		s, _, _ := countedSession(t, plug.ClientOptions{Pipelines: true}, false)
