@@ -8,7 +8,12 @@
 >
 > This is unstable code for personal use, subject to change without notice and
 > may gain or lose functionality at any time.
-> Don't depend on it (or do, I don't care).
+>
+> This is just a project built for fun and experimentation inside my homelab
+> infra with help of clankers.
+>
+> Don't use it, don't depend on it and don't complain about it (or do, I don't
+> care).
 
 *Yet another RPC protocol nobody needs (probably).*
 
