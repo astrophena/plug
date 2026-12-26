@@ -16,7 +16,7 @@ type traceStep struct {
 	deps       []int
 	suppressed bool
 	skipped    bool
-	err        error
+	failed     bool
 }
 
 type traceRound struct {
@@ -31,27 +31,22 @@ type execTrace struct {
 
 func (t *execTrace) recordRound(r traceRound) { t.rounds = append(t.rounds, r) }
 
-func buildTraceRound(pipelined bool, dur time.Duration, steps []*planStep, outcomes []stepOutcome, roundErr error) traceRound {
-	ts := make([]traceStep, len(steps))
+func (t *execTrace) recordPipeline(dur time.Duration, steps []*planStep, roundErr error) {
+	r := traceRound{
+		pipelined: true,
+		duration:  dur,
+		steps:     make([]traceStep, len(steps)),
+	}
 	for i, step := range steps {
-		s := traceStep{
-			method:     step.info.Name,
+		r.steps[i] = traceStep{
+			method:     step.method,
 			deps:       step.deps,
 			suppressed: !step.wantResponse,
+			skipped:    step.skipped,
+			failed:     roundErr != nil || step.err != nil,
 		}
-		if roundErr != nil {
-			s.err = roundErr
-		} else if i < len(outcomes) {
-			s.err = outcomes[i].err
-			s.skipped = isDependencyFailedErr(outcomes[i].raw)
-		}
-		ts[i] = s
 	}
-	return traceRound{
-		pipelined: pipelined,
-		duration:  dur,
-		steps:     ts,
-	}
+	t.recordRound(r)
 }
 
 func formatTrace(t *execTrace, color bool) string {
@@ -176,7 +171,7 @@ func writeTraceStatus(b *strings.Builder, step traceStep, paint func(string, str
 	if step.skipped {
 		b.WriteByte(' ')
 		b.WriteString(paint("33", "[skipped]"))
-	} else if step.err != nil {
+	} else if step.failed {
 		b.WriteByte(' ')
 		b.WriteString(paint("31", "[error]"))
 	}

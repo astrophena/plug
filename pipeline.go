@@ -101,18 +101,11 @@ func LiteralOp(data []byte) PipelineOp {
 // step must be less than the current step's index.
 // expect specifies the target schema type at this splice site.
 func SpliceOp(step int, path []PathSegment, expect TypeExpr) PipelineOp {
-	cloned := make([]PathSegment, len(path))
-	for i, seg := range path {
-		cloned[i] = seg
-		if seg.kind == pathMapKey {
-			cloned[i].key = bytes.Clone(seg.key)
-		}
-	}
 	return PipelineOp{
 		kind:   opSplice,
 		step:   step,
-		path:   cloned,
-		expect: copyTypeExpr(expect),
+		path:   slices.Clone(path),
+		expect: plugimpl.CopyTypeExpr(expect),
 	}
 }
 
@@ -181,15 +174,13 @@ func (p *Pipeline) Call[Request, Response any](
 	req Request,
 ) *Promise[Response] {
 	if p.client == nil {
-		p.fail(errors.New("plug: client is nil"))
-		return p.failedPromise(rpc)
+		return p.failedPromise[Response](errors.New("plug: client is nil"))
 	}
 	payload, err := plugimpl.Encode(rpc.Request(), req, p.client.limits.MaxListElements)
 	if err != nil {
-		p.fail(fmt.Errorf("plug: encode request for %s: %w", rpc.Method().Name, err))
-		return p.failedPromise(rpc)
+		return p.failedPromise[Response](fmt.Errorf("plug: encode request for %s: %w", rpc.Method().Name, err))
 	}
-	return p.CallOps(rpc, []PipelineOp{LiteralOp(payload)})
+	return p.CallOps(rpc, []PipelineOp{{kind: opLiteral, literal: payload}})
 }
 
 // CallOps appends a step whose request payload is assembled from ops on the server.
@@ -198,38 +189,32 @@ func (p *Pipeline) CallOps[Request, Response any](
 	ops []PipelineOp,
 ) *Promise[Response] {
 	if p.client == nil {
-		p.fail(errors.New("plug: client is nil"))
-		return p.failedPromise(rpc)
+		return p.failedPromise[Response](errors.New("plug: client is nil"))
 	}
 	if p.done {
-		p.fail(errors.New("plug: pipeline has already been executed"))
-		return p.failedPromise(rpc)
+		return p.failedPromise[Response](errors.New("plug: pipeline has already been executed"))
 	}
 	if err := rpc.Validate(p.client.schema); err != nil {
-		p.fail(err)
-		return p.failedPromise(rpc)
+		return p.failedPromise[Response](err)
 	}
 
 	idx := len(p.steps)
-	var (
-		cloned = make([]PipelineOp, len(ops))
-		deps   []int
-	)
-	for i, op := range ops {
-		cloned[i] = op
-		if op.kind == opSplice {
-			if op.step < 0 || op.step >= idx {
-				p.fail(fmt.Errorf("plug: pipeline step %d references invalid step %d", idx, op.step))
-			} else if !slices.Contains(deps, op.step) {
-				deps = append(deps, op.step)
-			}
+	var deps []int
+	for _, op := range ops {
+		if op.kind != opSplice {
+			continue
+		}
+		if op.step < 0 || op.step >= idx {
+			p.fail(fmt.Errorf("plug: pipeline step %d references invalid step %d", idx, op.step))
+		} else if !slices.Contains(deps, op.step) {
+			deps = append(deps, op.step)
 		}
 	}
 
 	step := &pipelineStep{
 		index:  idx,
 		method: rpc.Method(),
-		ops:    cloned,
+		ops:    slices.Clone(ops),
 		deps:   deps,
 	}
 	pr := &Promise[Response]{step: step}
@@ -254,13 +239,9 @@ func (p *Pipeline) CallOps[Request, Response any](
 	return pr
 }
 
-func (p *Pipeline) failedPromise[Request, Response any](rpc plugimpl.RPC[Request, Response]) *Promise[Response] {
-	return &Promise[Response]{
-		step: &pipelineStep{
-			index:  len(p.steps),
-			method: rpc.Method(),
-		},
-	}
+func (p *Pipeline) failedPromise[Response any](err error) *Promise[Response] {
+	p.fail(err)
+	return &Promise[Response]{step: &pipelineStep{index: len(p.steps)}}
 }
 
 // Do executes all steps in p and waits for every step's result.
@@ -297,7 +278,7 @@ func (p *Pipeline) Do(ctx context.Context) error {
 	var (
 		pipelineID = p.client.nextRequestID()
 		specs      = make([]pipelineStepSpec, len(p.steps))
-		idToStep   = make(map[uint64]int, len(p.steps))
+		idToStep   = make(map[uint64]*pipelineStep, len(p.steps))
 		results    = make(chan frame, len(p.steps))
 	)
 	for i, step := range p.steps {
@@ -307,9 +288,8 @@ func (p *Pipeline) Do(ctx context.Context) error {
 			methodID:         step.method.ID,
 			suppressResponse: step.suppressResponse,
 			ops:              step.ops,
-			deps:             step.deps,
 		}
-		idToStep[id] = i
+		idToStep[id] = step
 	}
 
 	payload, err := encodePipelinePayload(specs, p.client.limits.MaxFrameSize, p.client.limits.MaxPipelineOps)
@@ -320,18 +300,20 @@ func (p *Pipeline) Do(ctx context.Context) error {
 	for i, spec := range specs {
 		if err := p.client.addPending(spec.requestID, results); err != nil {
 			for j := range i {
-				p.client.removePending(specs[j].requestID)
+				p.client.takePending(specs[j].requestID)
 			}
 			return err
 		}
 	}
 	removeAll := func() {
 		for _, spec := range specs {
-			p.client.removePending(spec.requestID)
+			p.client.takePending(spec.requestID)
 		}
 	}
 
-	if err := p.client.sendPipeline(ctx, pipelineID, payload); err != nil {
+	if err := p.client.send(ctx, clientRequest{
+		frame: frame{kind: framePipeline, requestID: pipelineID, payload: payload},
+	}); err != nil {
 		removeAll()
 		return err
 	}
@@ -339,11 +321,8 @@ func (p *Pipeline) Do(ctx context.Context) error {
 	for range len(p.steps) {
 		select {
 		case fr := <-results:
-			idx, ok := idToStep[fr.requestID]
-			if !ok {
-				continue
-			}
-			if protocolErr := p.steps[idx].finish(fr, p.client.limits); protocolErr != nil {
+			step := idToStep[fr.requestID]
+			if protocolErr := step.finish(fr, p.client.limits); protocolErr != nil {
 				removeAll()
 				p.client.shutdown(protocolErr)
 				return protocolErr
@@ -358,10 +337,6 @@ func (p *Pipeline) Do(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-var rawBytesCodec = plugimpl.Codec[[]byte]{
-	Encode: (*plugimpl.Encoder).Raw,
 }
 
 func (p *Pipeline) doSequential(ctx context.Context) error {
@@ -404,11 +379,9 @@ func (p *Pipeline) doSequential(ctx context.Context) error {
 			continue
 		}
 
-		enc, err := plugimpl.EncodePooled(rawBytesCodec, payload, p.client.limits.MaxListElements)
-		if err != nil {
-			return err
-		}
-		fr, err := p.client.call(ctx, step.method.ID, enc)
+		fr, err := p.client.call(ctx, clientRequest{
+			frame: frame{kind: frameRequest, code: step.method.ID, payload: payload},
+		})
 		if err != nil {
 			return err
 		}
@@ -441,41 +414,39 @@ func (s *Server) handlePipelineFrame(
 	fr frame,
 	sequence uint64,
 	principal Principal,
-) (error, bool) {
+) error {
 	steps, err := decodePipelinePayload(fr.payload, s.limits.MaxPipelineSteps, s.limits.MaxPipelineOps)
 	if err != nil {
-		return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, err.Error()), true
+		return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, err.Error())
 	}
 
 	stepIDs := make([]uint64, len(steps))
 	for i, step := range steps {
 		if step.requestID == fr.requestID {
-			return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, "pipeline step reuses pipeline request ID"), true
+			return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, "pipeline step reuses pipeline request ID")
 		}
 		stepIDs[i] = step.requestID
 		if entry, ok := s.handlers[step.methodID]; ok && entry.reg.Raw {
-			return s.rejectFrame(connCtx, f, fr.requestID, entry.info, principal, "raw method cannot be called in a pipeline"), true
+			return s.rejectFrame(connCtx, f, fr.requestID, entry.info, principal, "raw method cannot be called in a pipeline")
 		}
 	}
 
+	rejectSteps := func(message string) error {
+		for _, id := range stepIDs {
+			if err := f.writeProtocolError(id, ErrorInternal, message); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if !calls.tryAcquirePipeline() {
-		for _, id := range stepIDs {
-			if err := f.writeProtocolError(id, ErrorInternal, "maximum concurrent pipelines reached"); err != nil {
-				return err, true
-			}
-		}
-		return nil, false
+		return rejectSteps("maximum concurrent pipelines reached")
 	}
 
-	pipelineCtx, cancel, trackErr := s.trackConnectionCall(callCtx)
-	if trackErr != nil {
+	pipelineCtx, cancel, err := s.trackConnectionCall(callCtx)
+	if err != nil {
 		calls.releasePipeline()
-		for _, id := range stepIDs {
-			if err := f.writeProtocolError(id, ErrorInternal, "server is shutting down"); err != nil {
-				return err, true
-			}
-		}
-		return nil, false
+		return rejectSteps("server is shutting down")
 	}
 
 	stepCtxs := make([]context.Context, len(steps))
@@ -489,16 +460,13 @@ func (s *Server) handlePipelineFrame(
 		cancel:   cancel,
 	}
 	if !calls.addPipeline(fr.requestID, stepIDs, call, stepCancels) {
-		for _, cancelStep := range stepCancels {
-			cancelStep()
-		}
 		calls.releasePipeline()
 		s.finishConnectionCall(cancel)
-		return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, "duplicate active request ID"), true
+		return s.rejectFrame(connCtx, f, fr.requestID, Method{}, principal, "duplicate active request ID")
 	}
 
-	go s.servePipeline(pipelineCtx, conn, f, calls, fr.requestID, call, principal, steps, stepCtxs, stepCancels)
-	return nil, false
+	go s.servePipeline(pipelineCtx, conn, f, calls, fr.requestID, call, principal, steps, stepCtxs)
+	return nil
 }
 
 func (s *Server) servePipeline(
@@ -511,44 +479,34 @@ func (s *Server) servePipeline(
 	principal Principal,
 	steps []pipelineStepSpec,
 	stepCtxs []context.Context,
-	stepCancels []context.CancelFunc,
 ) {
 	defer s.activeCalls.Done()
 	defer calls.releasePipeline()
+	defer calls.finish(pipelineID, call)
 
+	type stepState struct {
+		dependents []int
+		remaining  atomic.Int32
+		failure    atomic.Pointer[RemoteError]
+
+		// The last consumer releases the encoder after assembling its request.
+		consumers atomic.Int32
+		encoder   *plugimpl.Encoder
+	}
 	var (
-		dependents    = make([][]int, len(steps))
-		remaining     = make([]atomic.Int32, len(steps))
-		failedDep     = make([]atomic.Int32, len(steps))
-		depErrorCode  = make([]ErrorCode, len(steps))
-		depErrorMsg   = make([]string, len(steps))
-		results       = make([]callResult, len(steps))
+		state         = make([]stepState, len(steps))
 		responses     = make([]stepResponse, len(steps))
-		retained      = make([]atomic.Bool, len(steps))
-		retainedSize  = make([]int64, len(steps))
-		consumerRefs  = make([]atomic.Int32, len(steps))
 		retainedBytes atomic.Int64
 		maxRetained   = int64(min(s.limits.MaxPipelineRetainedBytes, math.MaxInt64))
 		wg            sync.WaitGroup
 	)
 	for i, step := range steps {
-		remaining[i].Store(int32(len(step.deps)))
-		failedDep[i].Store(-1)
+		state[i].remaining.Store(int32(len(step.deps)))
 		for _, dep := range step.deps {
-			dependents[dep] = append(dependents[dep], i)
+			state[dep].dependents = append(state[dep].dependents, i)
+			state[dep].consumers.Add(1)
 		}
 	}
-
-	defer func() {
-		wg.Wait()
-		for i := range results {
-			results[i].release()
-		}
-		for _, cancelStep := range stepCancels {
-			cancelStep()
-		}
-		calls.finishPipeline(pipelineID, call, steps)
-	}()
 
 	reserveRetained := func(size int64) bool {
 		for {
@@ -561,62 +519,50 @@ func (s *Server) servePipeline(
 			}
 		}
 	}
-	releaseDep := func(dep int) {
-		if !retained[dep].Load() {
-			return
-		}
-		if consumerRefs[dep].Add(-1) == 0 {
-			results[dep].release()
-			retainedBytes.Add(-retainedSize[dep])
-		}
-	}
 	releaseDeps := func(deps []int) {
 		for _, dep := range deps {
-			releaseDep(dep)
+			d := &state[dep]
+			if d.consumers.Add(-1) == 0 && d.encoder != nil {
+				size := len(responses[dep].payload)
+				plugimpl.ReleaseEncoder(d.encoder)
+				d.encoder = nil
+				responses[dep] = stepResponse{}
+				retainedBytes.Add(-int64(size))
+			}
 		}
 	}
 
 	var runStep func(int)
-	notifyDependents := func(idx int, failed bool) {
-		for _, depIdx := range dependents[idx] {
-			if failed {
-				failedDep[depIdx].CompareAndSwap(-1, int32(idx))
+	notifyDependents := func(idx int, failure *RemoteError) {
+		for _, next := range state[idx].dependents {
+			if failure != nil {
+				state[next].failure.CompareAndSwap(nil, failure)
 			}
-			if remaining[depIdx].Add(-1) == 0 {
-				wg.Go(func() { runStep(depIdx) })
+			if state[next].remaining.Add(-1) == 0 {
+				wg.Go(func() { runStep(next) })
 			}
 		}
 	}
 	failStep := func(idx int, info Method, code ErrorCode, msg string) {
-		if calls.finishStep(steps[idx].requestID, call.sequence) {
-			if err := f.writeProtocolError(steps[idx].requestID, code, msg); err != nil {
+		id := steps[idx].requestID
+		if calls.remove(id, call.sequence) {
+			if err := f.writeProtocolError(id, code, msg); err != nil {
 				s.reportWriteError(ctx, info, err)
 				conn.Close()
 			}
 		}
-		notifyDependents(idx, true)
+		notifyDependents(idx, &RemoteError{
+			Code:    ErrorDependencyFailed,
+			Message: fmt.Sprintf("dependency step %d failed", idx),
+		})
 	}
 	cancelStepDependents := func(idx int) {
 		if ctx.Err() == nil {
-			depErrorCode[idx] = ErrorDependencyFailed
-			depErrorMsg[idx] = fmt.Sprintf("dependency step %d canceled", idx)
-			notifyDependents(idx, true)
+			notifyDependents(idx, &RemoteError{
+				Code:    ErrorDependencyFailed,
+				Message: fmt.Sprintf("dependency step %d canceled", idx),
+			})
 		}
-	}
-	writeStepResponse := func(info Method, step pipelineStepSpec, result callResult) bool {
-		wirePayload := result.payload
-		if step.suppressResponse {
-			wirePayload = nil
-		}
-		stats, writeErr := f.writeResult(step.requestID, frameResponse, 0, wirePayload)
-		result.observe(s, stats)
-		if writeErr != nil {
-			s.reportWriteError(ctx, info, writeErr)
-			call.cancel()
-			conn.Close()
-			return false
-		}
-		return true
 	}
 
 	runStep = func(idx int) {
@@ -632,15 +578,9 @@ func (s *Server) servePipeline(
 			return
 		}
 
-		if fd := failedDep[idx].Load(); fd >= 0 {
+		if failure := state[idx].failure.Load(); failure != nil {
 			releaseDeps(step.deps)
-			code := depErrorCode[fd]
-			msg := depErrorMsg[fd]
-			if code == 0 {
-				code = ErrorDependencyFailed
-				msg = fmt.Sprintf("dependency step %d failed", fd)
-			}
-			failStep(idx, Method{}, code, msg)
+			failStep(idx, Method{}, failure.Code, failure.Message)
 			return
 		}
 		if !calls.acquireSlot(stepCtx) {
@@ -660,14 +600,7 @@ func (s *Server) servePipeline(
 		entry, ok := s.handlers[step.methodID]
 		if !ok {
 			calls.releaseSlot()
-			info, _ := plugimpl.LookupMethod(s.schema, step.methodID)
-			msg := fmt.Sprintf("unknown method 0x%08x", step.methodID)
-			s.safeReportError(ctx, ErrorEvent{
-				Stage:     StageUnknownMethod,
-				Method:    info,
-				Principal: principal,
-				Err:       errors.New(msg),
-			})
+			info, msg := s.reportUnknownMethod(ctx, step.methodID, principal)
 			failStep(idx, info, ErrorUnimplemented, msg)
 			return
 		}
@@ -677,59 +610,69 @@ func (s *Server) servePipeline(
 		})
 		calls.releaseSlot()
 
-		if !calls.finishStep(step.requestID, call.sequence) {
-			defer result.release()
+		defer result.release()
+		if !calls.remove(step.requestID, call.sequence) {
 			result.observe(s, payloadStats{size: len(result.payload)})
 			cancelStepDependents(idx)
 			return
 		}
 
 		if result.kind != frameResponse {
-			defer result.release()
-			notifyDependents(idx, true)
-			stats, writeErr := f.writeResult(step.requestID, result.kind, result.code, result.payload)
+			notifyDependents(idx, &RemoteError{
+				Code:    ErrorDependencyFailed,
+				Message: fmt.Sprintf("dependency step %d failed", idx),
+			})
+			stats, err := f.writeResult(step.requestID, result.kind, result.code, result.payload)
 			result.observe(s, stats)
-			if writeErr != nil {
-				s.reportWriteError(ctx, entry.info, writeErr)
+			if err != nil {
+				s.reportWriteError(ctx, entry.info, err)
 			}
-			if writeErr != nil || result.fatal {
+			if err != nil || result.fatal {
 				conn.Close()
 			}
 			return
 		}
 
-		if len(dependents[idx]) > 0 {
-			size := int64(len(result.payload))
-			if reserveRetained(size) {
-				results[idx] = result
-				responses[idx] = stepResponse{
-					typ:     entry.info.Response,
-					payload: result.payload,
+		var failure *RemoteError
+		if len(state[idx].dependents) > 0 {
+			if reserveRetained(int64(len(result.payload))) {
+				responses[idx] = stepResponse{typ: entry.info.Response, payload: result.payload}
+				state[idx].encoder = result.enc
+				result.enc = nil
+			} else {
+				failure = &RemoteError{
+					Code:    ErrorPipeline,
+					Message: fmt.Sprintf("pipeline retained response bytes exceed maximum %d", s.limits.MaxPipelineRetainedBytes),
 				}
-				retainedSize[idx] = size
-				consumerRefs[idx].Store(int32(len(dependents[idx])))
-				retained[idx].Store(true)
-				if writeStepResponse(entry.info, step, result) {
-					notifyDependents(idx, false)
-				}
-				return
 			}
-			defer result.release()
-			depErrorCode[idx] = ErrorPipeline
-			depErrorMsg[idx] = fmt.Sprintf("pipeline retained response bytes exceed maximum %d", s.limits.MaxPipelineRetainedBytes)
-			if writeStepResponse(entry.info, step, result) {
-				notifyDependents(idx, true)
-			}
-			return
 		}
 
-		defer result.release()
-		writeStepResponse(entry.info, step, result)
+		wirePayload := result.payload
+		if step.suppressResponse {
+			wirePayload = nil
+		}
+		stats, err := f.writeResult(step.requestID, frameResponse, 0, wirePayload)
+		result.observe(s, stats)
+		if err != nil {
+			s.reportWriteError(ctx, entry.info, err)
+			call.cancel()
+			conn.Close()
+			return
+		}
+		notifyDependents(idx, failure)
 	}
 
 	for i, step := range steps {
 		if len(step.deps) == 0 {
 			wg.Go(func() { runStep(i) })
+		}
+	}
+	wg.Wait()
+
+	// Cancellation or a failed write can leave consumers unscheduled.
+	for i := range state {
+		if enc := state[i].encoder; enc != nil {
+			plugimpl.ReleaseEncoder(enc)
 		}
 	}
 }
@@ -1095,29 +1038,6 @@ func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
 	}, nil
 }
 
-func copyTypeExpr(expr TypeExpr) TypeExpr {
-	if expr.Element != nil {
-		elem := copyTypeExpr(*expr.Element)
-		expr.Element = &elem
-	}
-	if expr.Key != nil {
-		key := copyTypeExpr(*expr.Key)
-		expr.Key = &key
-	}
-	if expr.Value != nil {
-		val := copyTypeExpr(*expr.Value)
-		expr.Value = &val
-	}
-	if len(expr.TypeArgs) > 0 {
-		args := make([]TypeExpr, len(expr.TypeArgs))
-		for i, arg := range expr.TypeArgs {
-			args[i] = copyTypeExpr(arg)
-		}
-		expr.TypeArgs = args
-	}
-	return expr
-}
-
 func canonicalTypeExpr(t TypeExpr) string {
 	var base string
 	switch t.Kind {
@@ -1275,60 +1195,6 @@ func (p *typeExprParser) expect(c byte) error {
 	return nil
 }
 
-func lookupSchemaType(schema *Schema, name string) *Type {
-	for i := range schema.Types {
-		if schema.Types[i].Name == name {
-			return &schema.Types[i]
-		}
-	}
-	return nil
-}
-
-// baseTypesCompatible checks wire-level compatibility ignoring outer Optional.
-// A newtype matches its underlying primitive; distinct newtypes do not match each other.
-func baseTypesCompatible(schema *Schema, src, dst TypeExpr) bool {
-	src.Optional = false
-	dst.Optional = false
-
-	if src.Kind == TypeExprNamed && dst.Kind == TypeExprPrimitive {
-		if t := lookupSchemaType(schema, src.Name); t != nil && t.Kind == TypeNewtype {
-			return t.Underlying == dst.Name
-		}
-		return false
-	}
-	if src.Kind == TypeExprPrimitive && dst.Kind == TypeExprNamed {
-		if t := lookupSchemaType(schema, dst.Name); t != nil && t.Kind == TypeNewtype {
-			return t.Underlying == src.Name
-		}
-		return false
-	}
-	if src.Kind != dst.Kind {
-		return false
-	}
-	switch src.Kind {
-	case TypeExprPrimitive:
-		return src.Name == dst.Name
-	case TypeExprList:
-		return src.Element != nil && dst.Element != nil && baseTypesCompatible(schema, *src.Element, *dst.Element)
-	case TypeExprMap:
-		return src.Key != nil && dst.Key != nil && src.Value != nil && dst.Value != nil &&
-			baseTypesCompatible(schema, *src.Key, *dst.Key) &&
-			baseTypesCompatible(schema, *src.Value, *dst.Value)
-	case TypeExprNamed:
-		if src.Name != dst.Name || len(src.TypeArgs) != len(dst.TypeArgs) {
-			return false
-		}
-		for i := range src.TypeArgs {
-			if !baseTypesCompatible(schema, src.TypeArgs[i], dst.TypeArgs[i]) {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
-	}
-}
-
 type stepResponse struct {
 	typ     TypeExpr
 	payload []byte
@@ -1386,15 +1252,12 @@ func assemblePipelineRequest(schema *Schema, ops []PipelineOp, responses []stepR
 			if err != nil {
 				return nil, err
 			}
-			if !baseTypesCompatible(schema, gotType, op.expect) {
+			if !plugimpl.SpliceCompatible(schema, gotType, op.expect) {
 				return nil, fmt.Errorf("expected %s, got %s", op.expect, gotType)
 			}
 			switch {
 			case !gotType.Optional && op.expect.Optional:
 				if err := appendChecked([]byte{1}); err != nil {
-					return nil, err
-				}
-				if err := appendChecked(extracted); err != nil {
 					return nil, err
 				}
 			case gotType.Optional && !op.expect.Optional:
@@ -1404,13 +1267,10 @@ func assemblePipelineRequest(schema *Schema, ops []PipelineOp, responses []stepR
 				if extracted[0] != 1 {
 					return nil, fmt.Errorf("invalid optional tag %d", extracted[0])
 				}
-				if err := appendChecked(extracted[1:]); err != nil {
-					return nil, err
-				}
-			default:
-				if err := appendChecked(extracted); err != nil {
-					return nil, err
-				}
+				extracted = extracted[1:]
+			}
+			if err := appendChecked(extracted); err != nil {
+				return nil, err
 			}
 		default:
 			return nil, fmt.Errorf("invalid pipeline op kind %d", op.kind)
@@ -1467,7 +1327,7 @@ func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name stri
 	if curType.Kind != TypeExprNamed {
 		return nil, TypeExpr{}, fmt.Errorf("%s has no field %q", curType, name)
 	}
-	t := lookupSchemaType(schema, curType.Name)
+	t := plugimpl.LookupType(schema, curType.Name)
 	if t == nil || (t.Kind != TypeRecord && t.Kind != TypeSum) {
 		return nil, TypeExpr{}, fmt.Errorf("%s has no field %q", curType, name)
 	}
@@ -1679,7 +1539,7 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 		}
 		return nil
 	case TypeExprNamed:
-		t := lookupSchemaType(schema, typ.Name)
+		t := plugimpl.LookupType(schema, typ.Name)
 		if t == nil {
 			return fmt.Errorf("unknown schema type %q", typ.Name)
 		}

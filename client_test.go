@@ -5,6 +5,7 @@
 package plug
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -283,24 +284,7 @@ func TestDialLegacyServerFallback(t *testing.T) {
 				dials := 0
 				c, err := DialFunc(t.Context(), func(context.Context) (net.Conn, error) {
 					dials++
-					clientConn, serverConn := net.Pipe()
-					go func() {
-						// Simulate a pre-pipeline server that closes on unknown flag bit 3.
-						var hdr [helloHeaderSize]byte
-						if _, err := io.ReadFull(serverConn, hdr[:]); err != nil {
-							serverConn.Close()
-							return
-						}
-						if hdr[5]&flagPipeline != 0 {
-							serverConn.Close()
-							return
-						}
-						s.ServeConn(t.Context(), &prefixConn{
-							Conn:   serverConn,
-							prefix: hdr[:],
-						})
-					}()
-					return clientConn, nil
+					return legacyConn(t, s), nil
 				}, s.Schema(), ClientOptions{
 					Compression: tc.clientZstd,
 					Pipelines:   true,
@@ -322,30 +306,26 @@ func TestDialLegacyServerFallback(t *testing.T) {
 	}
 }
 
+// legacyConn simulates a server that closes on an unknown pipeline flag.
+func legacyConn(t *testing.T, s *Server) net.Conn {
+	t.Helper()
+	client, server := net.Pipe()
+	go func() {
+		r := bufio.NewReader(server)
+		hdr, err := r.Peek(helloHeaderSize)
+		if err != nil || hdr[5]&flagPipeline != 0 {
+			server.Close()
+			return
+		}
+		s.ServeConn(t.Context(), newRawConn(t.Context(), server, r))
+	}()
+	return client
+}
+
 func TestNewClientConservativeDefault(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, m := echoServer(t, nil, ServerOptions{})
-		clientConn, serverConn := net.Pipe()
-		go func() {
-			// Simulate a pre-pipeline server that closes on unknown flag bit 3.
-			var hdr [helloHeaderSize]byte
-			if _, err := io.ReadFull(serverConn, hdr[:]); err != nil {
-				serverConn.Close()
-				return
-			}
-			if hdr[5]&flagPipeline != 0 {
-				serverConn.Close()
-				return
-			}
-			s.ServeConn(t.Context(), &prefixConn{
-				Conn:   serverConn,
-				prefix: hdr[:],
-			})
-		}()
-
-		// Default ClientOptions does not negotiate pipelines, so single-connection
-		// callers like NewClient remain compatible with pre-pipeline servers.
-		c, err := NewClient(t.Context(), clientConn, s.Schema(), ClientOptions{})
+		c, err := NewClient(t.Context(), legacyConn(t, s), s.Schema(), ClientOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -358,20 +338,6 @@ func TestNewClientConservativeDefault(t *testing.T) {
 		}
 		testutil.AssertEqual(t, got, "ok")
 	})
-}
-
-type prefixConn struct {
-	net.Conn
-	prefix []byte
-}
-
-func (c *prefixConn) Read(p []byte) (int, error) {
-	if len(c.prefix) > 0 {
-		n := copy(p, c.prefix)
-		c.prefix = c.prefix[n:]
-		return n, nil
-	}
-	return c.Conn.Read(p)
 }
 
 func TestDial(t *testing.T) {

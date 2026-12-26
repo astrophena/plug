@@ -295,7 +295,7 @@ test.echo
 		t.Fatal(err)
 	}
 	respType := sc.Methods[0].Response
-	coerced, err := s.coerce(exprVal, respType)
+	coerced, err := s.coerce(t.Context(), exprVal, respType)
 	if err != nil {
 		t.Fatalf("coerce Page<Item>: %v", err)
 	}

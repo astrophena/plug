@@ -177,7 +177,7 @@ func TestDynamicCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if calls.Load() != 0 {
+	if calls.count() != 0 {
 		t.Fatal("defining a binding sent a request")
 	}
 	for _, source := range []string{"user.name", "user.name", "fetch().name", "fetch().name"} {
@@ -189,7 +189,7 @@ func TestDynamicCalls(t *testing.T) {
 			t.Fatalf("got %v", v.data)
 		}
 	}
-	if got := calls.Load(); got != 3 {
+	if got := calls.count(); got != 3 {
 		t.Fatalf("got %d calls, want 3", got)
 	}
 	v, err := evaluate(t, s, "greeter.listUsers(limit: 2) | map(u => u.name)")
@@ -223,7 +223,7 @@ func TestCachedApplicationError(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	if got := calls.Load(); got != 1 {
+	if got := calls.count(); got != 1 {
 		t.Fatalf("got %d calls, want 1", got)
 	}
 	v, err := evaluate(t, s, "_")
@@ -233,7 +233,7 @@ func TestCachedApplicationError(t *testing.T) {
 }
 
 func TestCancellationIsCached(t *testing.T) {
-	s, calls, waiting := testSessionWaiting(t)
+	s, calls := testSession(t)
 	if _, err := evaluate(t, s, "let pending = greeter.getUser(id: -1)"); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestCancellationIsCached(t *testing.T) {
 		done <- err
 	}()
 	select {
-	case <-waiting:
+	case <-calls.waiting:
 		cancel()
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -260,7 +260,7 @@ func TestCancellationIsCached(t *testing.T) {
 	if _, err := evaluate(t, s, "pending"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
-	if calls.Load() != 1 {
+	if calls.count() != 1 {
 		t.Fatal("canceled call was retried")
 	}
 	if _, err := evaluate(t, s, "greeter.ping()"); err != nil {

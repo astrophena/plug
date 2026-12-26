@@ -37,7 +37,6 @@ func initBuiltins() map[string]*function {
 			name:          name,
 			params:        params,
 			doc:           doc,
-			invoke:        func(ctx context.Context, args []value) (value, error) { return invoke(ctx, nil, args) },
 			invokeSession: invoke,
 		}
 	}
@@ -88,9 +87,7 @@ func initBuiltins() map[string]*function {
 func resolveListArg(ctx context.Context, s *session, v value) (value, error) {
 	switch v.data.(type) {
 	case *promise, *deferredUnary, *deferredBinary:
-		if s != nil {
-			return s.resolve(ctx, v)
-		}
+		return s.resolve(ctx, v)
 	}
 	return v, nil
 }
@@ -100,12 +97,9 @@ func builtinListOp(ctx context.Context, s *session, name string, args []value) (
 	if err != nil {
 		return value{}, err
 	}
-	fnVal := args[1]
-	if s != nil {
-		fnVal, err = s.resolve(ctx, fnVal)
-		if err != nil {
-			return value{}, err
-		}
+	fnVal, err := s.resolve(ctx, args[1])
+	if err != nil {
+		return value{}, err
 	}
 	xs, ok := listVal.data.([]value)
 	if !ok {
@@ -116,13 +110,49 @@ func builtinListOp(ctx context.Context, s *session, name string, args []value) (
 		return value{}, fmt.Errorf("%s: expected a function of one argument", name)
 	}
 	switch name {
-	case "sortBy":
-		return sortList(ctx, s, xs, fn)
-	case "uniqueBy", "groupBy":
-		return groupList(ctx, s, name, xs, fn)
-	default:
-		return walkList(ctx, s, name, xs, fn)
+	case "find", "any", "all":
+		return searchList(ctx, s, name, xs, fn)
 	}
+
+	// Run all callbacks before resolving their results so RPCs can share a batch.
+	results := make([]value, len(xs))
+	for i, x := range xs {
+		if err := ctx.Err(); err != nil {
+			return value{}, err
+		}
+		v, err := fn.call(ctx, s, []value{x})
+		if err != nil {
+			return value{}, err
+		}
+		results[i] = v
+	}
+	if name == "map" {
+		return value{data: results}, nil
+	}
+
+	results, err = s.resolveAll(ctx, results)
+	if err != nil {
+		return value{}, err
+	}
+	switch name {
+	case "sortBy":
+		return sortList(xs, results)
+	case "uniqueBy", "groupBy":
+		return groupList(ctx, name, xs, results)
+	case "filter":
+		out := make([]value, 0, len(xs))
+		for i, v := range results {
+			b, ok := v.data.(bool)
+			if !ok {
+				return value{}, fmt.Errorf("filter: predicate must return bool")
+			}
+			if b {
+				out = append(out, xs[i])
+			}
+		}
+		return value{data: out}, nil
+	}
+	return value{}, fmt.Errorf("unknown list operation %q", name)
 }
 
 func builtinStringMatch(name string, test func(string, string) bool, args []value) (value, error) {
@@ -208,12 +238,9 @@ func builtinTake(ctx context.Context, s *session, args []value) (value, error) {
 	if err != nil {
 		return value{}, err
 	}
-	nVal := args[1]
-	if s != nil {
-		nVal, err = s.resolve(ctx, nVal)
-		if err != nil {
-			return value{}, err
-		}
+	nVal, err := s.resolve(ctx, args[1])
+	if err != nil {
+		return value{}, err
 	}
 	xs, ok := listVal.data.([]value)
 	if !ok {
@@ -331,55 +358,7 @@ func builtinNow(_ context.Context, _ []value) (value, error) {
 	}, nil
 }
 
-func walkList(ctx context.Context, s *session, name string, xs []value, fn *function) (value, error) {
-	if name == "map" {
-		out := make([]value, 0, len(xs))
-		for _, x := range xs {
-			if err := ctx.Err(); err != nil {
-				return value{}, err
-			}
-			v, err := fn.call(ctx, s, []value{x})
-			if err != nil {
-				return value{}, err
-			}
-			out = append(out, v)
-		}
-		return value{data: out}, nil
-	}
-
-	if name == "filter" {
-		preds := make([]value, len(xs))
-		for i, x := range xs {
-			if err := ctx.Err(); err != nil {
-				return value{}, err
-			}
-			v, err := fn.call(ctx, s, []value{x})
-			if err != nil {
-				return value{}, err
-			}
-			preds[i] = v
-		}
-		if s != nil {
-			var err error
-			preds, err = s.resolveAll(ctx, preds)
-			if err != nil {
-				return value{}, err
-			}
-		}
-		out := make([]value, 0, len(xs))
-		for i, v := range preds {
-			b, ok := v.data.(bool)
-			if !ok {
-				return value{}, fmt.Errorf("%s: predicate must return bool", name)
-			}
-			if b {
-				out = append(out, xs[i])
-			}
-		}
-		return value{data: out}, nil
-	}
-
-	// find, any, and all short-circuit; resolve each predicate before evaluating the next item.
+func searchList(ctx context.Context, s *session, name string, xs []value, fn *function) (value, error) {
 	for _, x := range xs {
 		if err := ctx.Err(); err != nil {
 			return value{}, err
@@ -388,11 +367,9 @@ func walkList(ctx context.Context, s *session, name string, xs []value, fn *func
 		if err != nil {
 			return value{}, err
 		}
-		if s != nil {
-			v, err = s.resolve(ctx, v)
-			if err != nil {
-				return value{}, err
-			}
+		v, err = s.resolve(ctx, v)
+		if err != nil {
+			return value{}, err
 		}
 		b, ok := v.data.(bool)
 		if !ok {
@@ -414,28 +391,10 @@ func walkList(ctx context.Context, s *session, name string, xs []value, fn *func
 	}, nil
 }
 
-func sortList(ctx context.Context, s *session, xs []value, fn *function) (value, error) {
-	var (
-		keys  = make([]value, len(xs))
-		order = make([]int, len(xs))
-	)
-	for i, x := range xs {
-		if err := ctx.Err(); err != nil {
-			return value{}, err
-		}
-		v, err := fn.call(ctx, s, []value{x})
-		if err != nil {
-			return value{}, err
-		}
-		keys[i] = v
+func sortList(xs, keys []value) (value, error) {
+	order := make([]int, len(xs))
+	for i := range order {
 		order[i] = i
-	}
-	if s != nil {
-		var err error
-		keys, err = s.resolveAll(ctx, keys)
-		if err != nil {
-			return value{}, err
-		}
 	}
 
 	var sortErr error
@@ -459,26 +418,7 @@ func sortList(ctx context.Context, s *session, xs []value, fn *function) (value,
 	}, nil
 }
 
-func groupList(ctx context.Context, s *session, name string, xs []value, fn *function) (value, error) {
-	rawKeys := make([]value, len(xs))
-	for i, x := range xs {
-		if err := ctx.Err(); err != nil {
-			return value{}, err
-		}
-		v, err := fn.call(ctx, s, []value{x})
-		if err != nil {
-			return value{}, err
-		}
-		rawKeys[i] = v
-	}
-	if s != nil {
-		var err error
-		rawKeys, err = s.resolveAll(ctx, rawKeys)
-		if err != nil {
-			return value{}, err
-		}
-	}
-
+func groupList(ctx context.Context, name string, xs, rawKeys []value) (value, error) {
 	var (
 		group      = name == "groupBy"
 		keys       = make([]value, 0, len(xs))

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,7 +49,7 @@ func TestReconnect(t *testing.T) {
 			t.Fatalf("saved binding = %v, %v", v, err)
 		}
 	}
-	if got := calls.Load(); got != 3 {
+	if got := calls.count(); got != 3 {
 		t.Fatalf("calls = %d; want 3", got)
 	}
 }
@@ -66,7 +67,7 @@ func TestReconnectFailure(t *testing.T) {
 	if _, err := evaluate(t, s, "greeter.ping()"); !errors.Is(err, want) {
 		t.Fatalf("call = %v; want %v", err, want)
 	}
-	if calls.Load() != 0 {
+	if calls.count() != 0 {
 		t.Fatal("called server after reconnect failed")
 	}
 
@@ -77,21 +78,21 @@ func TestReconnectFailure(t *testing.T) {
 }
 
 func TestDisconnectDuringCall(t *testing.T) {
-	s, calls, waiting := testSessionWaiting(t)
+	s, calls := testSession(t)
 
 	done := make(chan error, 1)
 	go func() {
 		_, err := evaluate(t, s, "greeter.getUser(id: -1)")
 		done <- err
 	}()
-	<-waiting
+	<-calls.waiting
 	if err := s.client.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err == nil {
 		t.Fatal("call succeeded after disconnect")
 	}
-	if got := calls.Load(); got != 1 {
+	if got := calls.count(); got != 1 {
 		t.Fatalf("calls = %d; want 1 (no retry)", got)
 	}
 	if _, err := evaluate(t, s, "greeter.ping()"); err != nil {
@@ -114,7 +115,7 @@ func TestUpgradeConnection(t *testing.T) {
 		t.Run(scheme, func(t *testing.T) {
 			t.Parallel()
 
-			server, _, _ := testServer(t)
+			server, _ := testServer(t)
 			upgrade, err := plugupgrade.NewServer(server, plugupgrade.Options{})
 			if err != nil {
 				t.Fatal(err)
@@ -167,7 +168,7 @@ func TestUpgradeConnection(t *testing.T) {
 }
 
 func TestUnixConnection(t *testing.T) {
-	server, _, _ := testServer(t)
+	server, _ := testServer(t)
 	// Keep socket paths below sockaddr_un's small platform-dependent limit.
 	dir, err := os.MkdirTemp("", "purl-")
 	if err != nil {
@@ -246,12 +247,34 @@ func TestInvalidEndpoints(t *testing.T) {
 	}
 }
 
-func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
+type testCalls struct {
+	waiting chan struct{}
+	writes  atomic.Int64
+	mu      sync.Mutex
+	log     []string
+}
+
+func (c *testCalls) record(call string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.log = append(c.log, call)
+}
+
+func (c *testCalls) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.log)
+}
+
+func (c *testCalls) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.log)
+}
+
+func testServer(t *testing.T) (*plug.Server, *testCalls) {
 	t.Helper()
-	var (
-		calls   = new(atomic.Int64)
-		waiting = make(chan struct{})
-	)
+	calls := &testCalls{waiting: make(chan struct{})}
 	s, err := plug.NewServer(&greeter.Schema, plug.ServerOptions{
 		Compression: true,
 		Security: plug.Security{
@@ -268,18 +291,18 @@ func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 	}
 	if err := greeter.RegisterHandlers(s, greeter.Handlers{
 		Ping: func(context.Context) error {
-			calls.Add(1)
+			calls.record("ping")
 			return nil
 		},
 		GetUser: func(ctx context.Context, req greeter.GetUserRequest) (greeter.User, error) {
-			calls.Add(1)
+			calls.record(fmt.Sprintf("getUser:%d", req.ID))
 			if req.ID == 0 {
 				return greeter.User{}, &greeter.NotFound{
 					ID: req.ID,
 				}
 			}
 			if req.ID == -1 {
-				close(waiting)
+				close(calls.waiting)
 				<-ctx.Done()
 				return greeter.User{}, ctx.Err()
 			}
@@ -294,7 +317,7 @@ func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 			}, nil
 		},
 		ListGreetings: func(context.Context, greeter.ListGreetingsRequest) (greeter.Page[greeter.Greeting], error) {
-			calls.Add(1)
+			calls.record("listGreetings")
 			return greeter.Page[greeter.Greeting]{
 				Items: []greeter.Greeting{
 					{
@@ -305,7 +328,7 @@ func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 			}, nil
 		},
 		ListUsers: func(ctx context.Context, req greeter.ListUsersRequest) ([]greeter.User, error) {
-			calls.Add(1)
+			calls.record("listUsers")
 			return []greeter.User{
 				{
 					ID:     1,
@@ -324,7 +347,7 @@ func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 			}, nil
 		},
 		SaveGreeting: func(_ context.Context, req greeter.SaveGreetingRequest) (greeter.Greeting, error) {
-			calls.Add(1)
+			calls.record("save:" + req.ID)
 			return greeter.Greeting{
 				ID:           req.ID,
 				Translations: req.Translations,
@@ -333,7 +356,7 @@ func testServer(t *testing.T) (*plug.Server, *atomic.Int64, <-chan struct{}) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return s, calls, waiting
+	return s, calls
 }
 
 func serveTest(t *testing.T, server *plug.Server, network, address string) string {
@@ -360,15 +383,24 @@ func serveTest(t *testing.T, server *plug.Server, network, address string) strin
 	return "tcp://" + listener.Addr().String()
 }
 
-func testSession(t *testing.T) (*session, *atomic.Int64) {
+func testSession(t *testing.T) (*session, *testCalls) {
 	t.Helper()
-	s, calls, _ := testSessionWaiting(t)
-	return s, calls
+	return testSessionWithOptions(t, plug.ClientOptions{Pipelines: true, Compression: true, StrictSchema: true})
 }
 
-func testSessionWaiting(t *testing.T) (*session, *atomic.Int64, <-chan struct{}) {
+type countingConn struct {
+	net.Conn
+	writes *atomic.Int64
+}
+
+func (c *countingConn) Write(p []byte) (int, error) {
+	c.writes.Add(1)
+	return c.Conn.Write(p)
+}
+
+func testSessionWithOptions(t *testing.T, opts plug.ClientOptions) (*session, *testCalls) {
 	t.Helper()
-	server, calls, waiting := testServer(t)
+	server, calls := testServer(t)
 	var (
 		wg sync.WaitGroup
 		s  = newSession(nil, &greeter.Schema)
@@ -376,7 +408,7 @@ func testSessionWaiting(t *testing.T) (*session, *atomic.Int64, <-chan struct{})
 	s.dial = func(context.Context) (net.Conn, error) {
 		c, peer := net.Pipe()
 		wg.Go(func() { server.ServeConn(t.Context(), peer) })
-		return c, nil
+		return &countingConn{Conn: c, writes: &calls.writes}, nil
 	}
 	t.Cleanup(func() {
 		if s.client != nil {
@@ -387,8 +419,11 @@ func testSessionWaiting(t *testing.T) (*session, *atomic.Int64, <-chan struct{})
 		}
 		wg.Wait()
 	})
-	if err := s.reconnect(t.Context()); err != nil {
+	client, err := plug.DialFunc(t.Context(), s.dial, s.schema, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return s, calls, waiting
+	s.client = client
+	calls.writes.Store(0) // Exclude the handshake.
+	return s, calls
 }

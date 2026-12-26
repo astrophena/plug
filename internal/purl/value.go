@@ -93,9 +93,6 @@ func typeName(v value) string {
 	case *function:
 		return "function"
 	case *promise:
-		if x := v.data.(*promise); x.hasType {
-			return x.typ.String()
-		}
 		return "promise"
 	}
 	return "value"

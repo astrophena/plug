@@ -28,11 +28,14 @@ type pendingShard struct {
 }
 
 type clientRequest struct {
-	kind    frameKind
-	id      uint64
-	method  uint32
-	enc     *plugimpl.Encoder
-	payload []byte
+	frame frame
+	enc   *plugimpl.Encoder // Owns the payload of a pooled request.
+}
+
+func (r clientRequest) release() {
+	if r.enc != nil {
+		plugimpl.ReleaseEncoder(r.enc)
+	}
 }
 
 // Client makes RPC calls over a connection.
@@ -149,16 +152,17 @@ func (c *Client) nextRequestID() uint64 {
 	return id
 }
 
-func (c *Client) call(ctx context.Context, methodID uint32, enc *plugimpl.Encoder) (frame, error) {
+func (c *Client) call(ctx context.Context, req clientRequest) (frame, error) {
 	id := c.nextRequestID()
+	req.frame.requestID = id
 	pending := c.pendingPool.Get().(chan frame)
 	if err := c.addPending(id, pending); err != nil {
 		c.pendingPool.Put(pending)
-		plugimpl.ReleaseEncoder(enc)
+		req.release()
 		return frame{}, err
 	}
-	if err := c.sendRequest(ctx, id, methodID, enc); err != nil {
-		if c.removePending(id) {
+	if err := c.send(ctx, req); err != nil {
+		if c.takePending(id) != nil {
 			c.pendingPool.Put(pending)
 		}
 		return frame{}, err
@@ -169,13 +173,13 @@ func (c *Client) call(ctx context.Context, methodID uint32, enc *plugimpl.Encode
 		c.pendingPool.Put(pending)
 		return value, nil
 	case <-ctx.Done():
-		if c.removePending(id) {
+		if c.takePending(id) != nil {
 			c.pendingPool.Put(pending)
 			c.sendCancel(id)
 		}
 		return frame{}, ctx.Err()
 	case <-c.done:
-		if c.removePending(id) {
+		if c.takePending(id) != nil {
 			c.pendingPool.Put(pending)
 		}
 		return frame{}, c.closeErr
@@ -220,15 +224,7 @@ func (c *Client) readLoop() {
 			return
 		}
 
-		shard := &c.shards[value.requestID%numPendingShards]
-		shard.mu.Lock()
-		pending, ok := shard.m[value.requestID]
-		if ok {
-			delete(shard.m, value.requestID)
-		}
-		shard.mu.Unlock()
-
-		if ok {
+		if pending := c.takePending(value.requestID); pending != nil {
 			pending <- value
 		}
 	}
@@ -249,47 +245,25 @@ func (c *Client) addPending(id uint64, pending chan frame) error {
 	return nil
 }
 
-func (c *Client) removePending(id uint64) bool {
+func (c *Client) takePending(id uint64) chan frame {
 	shard := &c.shards[id%numPendingShards]
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
-	if _, ok := shard.m[id]; !ok {
-		return false
-	}
+	pending := shard.m[id]
 	delete(shard.m, id)
-	return true
+	return pending
 }
 
-// sendRequest transfers enc to the writer or releases it if the call ends first.
-func (c *Client) sendRequest(ctx context.Context, id uint64, method uint32, enc *plugimpl.Encoder) error {
+// send transfers req to the writer or releases it if the call ends first.
+func (c *Client) send(ctx context.Context, req clientRequest) error {
 	select {
-	case c.writes <- clientRequest{
-		kind:   frameRequest,
-		id:     id,
-		method: method,
-		enc:    enc,
-	}:
+	case c.writes <- req:
 		return nil
 	case <-ctx.Done():
-		plugimpl.ReleaseEncoder(enc)
+		req.release()
 		return ctx.Err()
 	case <-c.done:
-		plugimpl.ReleaseEncoder(enc)
-		return c.closeErr
-	}
-}
-
-func (c *Client) sendPipeline(ctx context.Context, id uint64, payload []byte) error {
-	select {
-	case c.writes <- clientRequest{
-		kind:    framePipeline,
-		id:      id,
-		payload: payload,
-	}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-c.done:
+		req.release()
 		return c.closeErr
 	}
 }
@@ -318,12 +292,8 @@ func (c *Client) writeLoop() {
 		case <-c.done:
 			return
 		case req := <-c.writes:
-			if req.kind == framePipeline {
-				err = c.framer.writePipeline(req.id, req.payload)
-			} else {
-				err = c.framer.writeRequest(req.id, req.method, req.enc.Data())
-				plugimpl.ReleaseEncoder(req.enc)
-			}
+			_, err = c.framer.writeFrame(req.frame)
+			req.release()
 		case <-c.cancelReady:
 			err = c.writeCancels()
 		}
@@ -387,7 +357,10 @@ func (c *Client) Call[Request, Response any](
 		return zero, fmt.Errorf("plug: encode request for %s: %w", rpc.Method().Name, err)
 	}
 
-	result, err := c.call(ctx, rpc.ID(), enc)
+	result, err := c.call(ctx, clientRequest{
+		frame: frame{kind: frameRequest, code: rpc.ID(), payload: enc.Data()},
+		enc:   enc,
+	})
 	if err != nil {
 		return zero, err
 	}

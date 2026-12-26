@@ -463,9 +463,8 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 				break
 			}
 			requests++
-			var fatal bool
-			serveErr, fatal = s.handlePipelineFrame(ctx, callCtx, conn, f, calls, fr, requests, principal)
-			if fatal {
+			serveErr = s.handlePipelineFrame(ctx, callCtx, conn, f, calls, fr, requests, principal)
+			if serveErr != nil {
 				break
 			}
 			continue
@@ -497,14 +496,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 
 		if !ok {
 			calls.releaseSlot()
-			info, _ := plugimpl.LookupMethod(s.schema, fr.code)
-			msg := fmt.Sprintf("unknown method 0x%08x", fr.code)
-			s.safeReportError(ctx, ErrorEvent{
-				Stage:     StageUnknownMethod,
-				Method:    info,
-				Principal: principal,
-				Err:       errors.New(msg),
-			})
+			_, msg := s.reportUnknownMethod(ctx, fr.code, principal)
 			if err := f.writeProtocolError(fr.requestID, ErrorUnimplemented, msg); err != nil {
 				serveErr = err
 				break
@@ -545,6 +537,18 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 		return nil
 	}
 	return errors.Join(serveErr, closeErr)
+}
+
+func (s *Server) reportUnknownMethod(ctx context.Context, id uint32, principal Principal) (Method, string) {
+	info, _ := plugimpl.LookupMethod(s.schema, id)
+	msg := fmt.Sprintf("unknown method 0x%08x", id)
+	s.safeReportError(ctx, ErrorEvent{
+		Stage:     StageUnknownMethod,
+		Method:    info,
+		Principal: principal,
+		Err:       errors.New(msg),
+	})
+	return info, msg
 }
 
 func (s *Server) serveCall(
@@ -695,12 +699,7 @@ func (a *connCalls) cancel(id uint64) {
 	a.mu.Lock()
 	call, ok := a.pending[id]
 	if ok {
-		delete(a.pending, id)
-		for _, stepID := range call.stepIDs {
-			if step, exists := a.pending[stepID]; exists && step.sequence == call.sequence {
-				delete(a.pending, stepID)
-			}
-		}
+		a.removeLocked(id, call)
 	}
 	a.mu.Unlock()
 	if ok {
@@ -708,41 +707,31 @@ func (a *connCalls) cancel(id uint64) {
 	}
 }
 
-func (a *connCalls) finish(id uint64, call activeCall) bool {
-	a.mu.Lock()
-	pending, ok := a.pending[id]
-	current := ok && pending.sequence == call.sequence
-	if current {
-		delete(a.pending, id)
-	}
-	a.mu.Unlock()
-	call.cancel()
-	return current
-}
-
-func (a *connCalls) finishStep(id uint64, sequence uint64) bool {
-	a.mu.Lock()
-	pending, ok := a.pending[id]
-	current := ok && pending.sequence == sequence
-	if current {
-		delete(a.pending, id)
-	}
-	a.mu.Unlock()
-	return current
-}
-
-func (a *connCalls) finishPipeline(pipelineID uint64, call activeCall, steps []pipelineStepSpec) {
-	a.mu.Lock()
-	if pending, ok := a.pending[pipelineID]; ok && pending.sequence == call.sequence {
-		delete(a.pending, pipelineID)
-	}
-	for _, step := range steps {
-		if pending, ok := a.pending[step.requestID]; ok && pending.sequence == call.sequence {
-			delete(a.pending, step.requestID)
+func (a *connCalls) removeLocked(id uint64, call activeCall) {
+	delete(a.pending, id)
+	for _, stepID := range call.stepIDs {
+		if step, exists := a.pending[stepID]; exists && step.sequence == call.sequence {
+			delete(a.pending, stepID)
 		}
 	}
-	a.mu.Unlock()
+}
+
+func (a *connCalls) finish(id uint64, call activeCall) bool {
+	current := a.remove(id, call.sequence)
 	call.cancel()
+	return current
+}
+
+// remove leaves a newer request alone if the peer has reused id after cancellation.
+func (a *connCalls) remove(id uint64, sequence uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	call, ok := a.pending[id]
+	if !ok || call.sequence != sequence {
+		return false
+	}
+	a.removeLocked(id, call)
+	return true
 }
 
 func (a *connCalls) cancelAll() {

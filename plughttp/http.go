@@ -279,15 +279,6 @@ func readFields(r *http.Request, schema *plug.Schema, method plug.Method, bindin
 	return values, nil
 }
 
-func findType(schema *plug.Schema, name string) *plug.Type {
-	for i := range schema.Types {
-		if schema.Types[i].Name == name {
-			return &schema.Types[i]
-		}
-	}
-	return nil
-}
-
 func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Value) error {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		if expr.Optional {
@@ -341,7 +332,7 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 		return nil
 	}
 
-	typ := findType(schema, expr.Name)
+	typ := plugimpl.LookupType(schema, expr.Name)
 	if typ == nil {
 		return nil
 	}
@@ -385,7 +376,7 @@ func validateJSONValue(schema *plug.Schema, expr plug.TypeExpr, raw jsontext.Val
 
 func validateMapKey(schema *plug.Schema, expr plug.TypeExpr, raw string) error {
 	name := expr.Name
-	if typ := findType(schema, name); typ != nil && typ.Kind == plug.TypeNewtype {
+	if typ := plugimpl.LookupType(schema, name); typ != nil && typ.Kind == plug.TypeNewtype {
 		name = typ.Underlying
 	}
 	switch name {
@@ -465,7 +456,7 @@ func textJSON(schema *plug.Schema, expr plug.TypeExpr, values []string) (jsontex
 
 func scalarJSON(schema *plug.Schema, expr plug.TypeExpr, value string) (jsontext.Value, error) {
 	name := expr.Name
-	if typ := findType(schema, name); typ != nil && typ.Kind == plug.TypeNewtype {
+	if typ := plugimpl.LookupType(schema, name); typ != nil && typ.Kind == plug.TypeNewtype {
 		name = typ.Underlying
 	}
 

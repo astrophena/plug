@@ -6,6 +6,7 @@ package purl
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -17,7 +18,35 @@ import (
 	"go.astrophena.name/plug/plugimpl"
 )
 
-func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
+func (s *session) coerce(ctx context.Context, v value, t plug.TypeExpr) (value, error) {
+	switch x := v.data.(type) {
+	case *deferredUnary, *deferredBinary:
+		resolved, err := s.resolve(ctx, v)
+		if err != nil {
+			return value{}, err
+		}
+		v = resolved
+	case *promise:
+		if !x.batch.done {
+			if v.typ == nil || plugimpl.SpliceCompatible(s.schema, *v.typ, t) {
+				return v, nil
+			}
+			// RFC 3339 strings must be parsed on the client before encoding a time.
+			if v.typ.Kind != plug.TypeExprPrimitive || v.typ.Name != "string" ||
+				t.Kind != plug.TypeExprPrimitive || t.Name != "time" {
+				return value{}, fmt.Errorf("expected %s, got %s", t, v.typ)
+			}
+			if err := s.plan.flush(ctx, true); err != nil {
+				return value{}, err
+			}
+		}
+		resolved, err := materializeValue(v)
+		if err != nil {
+			return value{}, err
+		}
+		v = resolved
+	}
+
 	if t.Optional {
 		if v.data == nil {
 			return value{
@@ -26,7 +55,7 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 		}
 		inner := t
 		inner.Optional = false
-		v, err := s.coerce(v, inner)
+		v, err := s.coerce(ctx, v, inner)
 		if err != nil {
 			return value{}, err
 		}
@@ -42,7 +71,7 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 		}
 		out := make([]value, len(xs))
 		for i, x := range xs {
-			item, err := s.coerce(x, *t.Element)
+			item, err := s.coerce(ctx, x, *t.Element)
 			if err != nil {
 				return value{}, fmt.Errorf("element %d: %w", i, err)
 			}
@@ -53,15 +82,15 @@ func (s *session) coerce(v value, t plug.TypeExpr) (value, error) {
 			typ:  &t,
 		}, nil
 	case plug.TypeExprMap:
-		return s.coerceMap(v, t)
+		return s.coerceMap(ctx, v, t)
 	case plug.TypeExprNamed:
-		return s.coerceNamed(v, t)
+		return s.coerceNamed(ctx, v, t)
 	default:
 		return coercePrimitive(v, t)
 	}
 }
 
-func (s *session) coerceMap(v value, t plug.TypeExpr) (value, error) {
+func (s *session) coerceMap(ctx context.Context, v value, t plug.TypeExpr) (value, error) {
 	var rawEntries []mapEntry
 	switch x := v.data.(type) {
 	case *mapValue:
@@ -83,14 +112,16 @@ func (s *session) coerceMap(v value, t plug.TypeExpr) (value, error) {
 
 	out := &mapValue{entries: make([]mapEntry, 0, len(rawEntries))}
 	for _, entry := range rawEntries {
-		k, err := s.coerce(entry.key, *t.Key)
+		k, err := s.coerce(ctx, entry.key, *t.Key)
 		if err != nil {
 			return value{}, fmt.Errorf("map key: %w", err)
 		}
-		if _, dup := out.lookup(k); dup {
-			return value{}, fmt.Errorf("duplicate map key %s", format(k, 0))
+		if !containsPromise(k) {
+			if _, dup := out.lookup(k); dup {
+				return value{}, fmt.Errorf("duplicate map key %s", format(k, 0))
+			}
 		}
-		val, err := s.coerce(entry.val, *t.Value)
+		val, err := s.coerce(ctx, entry.val, *t.Value)
 		if err != nil {
 			return value{}, fmt.Errorf("map value for %s: %w", format(k, 0), err)
 		}
@@ -102,7 +133,7 @@ func (s *session) coerceMap(v value, t plug.TypeExpr) (value, error) {
 	}, nil
 }
 
-func (s *session) coerceNamed(v value, t plug.TypeExpr) (value, error) {
+func (s *session) coerceNamed(ctx context.Context, v value, t plug.TypeExpr) (value, error) {
 	typ := s.types[t.Name]
 	if typ == nil {
 		return value{}, fmt.Errorf("unknown schema type %q", t.Name)
@@ -111,7 +142,7 @@ func (s *session) coerceNamed(v value, t plug.TypeExpr) (value, error) {
 		return value{}, fmt.Errorf("expected %s, got %s", t, typeName(v))
 	}
 	if typ.Kind == plug.TypeNewtype {
-		v, err := s.coerce(v, plugimpl.PrimitiveType(typ.Underlying))
+		v, err := s.coerce(ctx, v, plugimpl.PrimitiveType(typ.Underlying))
 		if err != nil {
 			return value{}, err
 		}
@@ -128,9 +159,7 @@ func (s *session) coerceNamed(v value, t plug.TypeExpr) (value, error) {
 			continue
 		}
 		fields := plugimpl.SubstituteFields(ctor.Fields, env)
-		out := &record{
-			ctor: ctor.Name,
-		}
+		out := &record{ctor: ctor.Name}
 		for _, f := range r.fields {
 			if !slices.ContainsFunc(fields, func(want plug.Field) bool {
 				return f.name == want.Name
@@ -143,7 +172,7 @@ func (s *session) coerceNamed(v value, t plug.TypeExpr) (value, error) {
 			if !found && !f.Type.Optional {
 				return value{}, fmt.Errorf("%s: missing field %q", t.Name, f.Name)
 			}
-			x, err := s.coerce(x, f.Type)
+			x, err := s.coerce(ctx, x, f.Type)
 			if err != nil {
 				return value{}, fmt.Errorf("%s: %w", f.Name, err)
 			}
@@ -226,10 +255,10 @@ func coercePrimitive(v value, t plug.TypeExpr) (value, error) {
 	return v, nil
 }
 
-func (s *session) coerceFields(fields []plug.Field, args []value) (*record, error) {
+func (s *session) coerceFields(ctx context.Context, fields []plug.Field, args []value) (*record, error) {
 	r := &record{}
 	for i, f := range fields {
-		v, err := s.coerce(args[i], f.Type)
+		v, err := s.coerce(ctx, args[i], f.Type)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.Name, err)
 		}
@@ -526,14 +555,7 @@ func (s *session) fieldsCodec(fields []plug.Field) plugimpl.Codec[value] {
 	return plugimpl.Codec[value]{
 		Encode: func(e *plugimpl.Encoder, v value) {
 			r := v.data.(*record)
-			last := len(fields)
-			for last > 0 && fields[last-1].Type.Optional {
-				x, _ := r.lookup(fields[last-1].Name)
-				if x.data != nil {
-					break
-				}
-				last--
-			}
+			last := encodedFieldCount(fields, r)
 			for i, f := range fields[:last] {
 				x, _ := r.lookup(f.Name)
 				codecs[i].Encode(e, x)
@@ -560,6 +582,18 @@ func (s *session) fieldsCodec(fields []plug.Field) plugimpl.Codec[value] {
 			}
 		},
 	}
+}
+
+func encodedFieldCount(fields []plug.Field, r *record) int {
+	last := len(fields)
+	for last > 0 && fields[last-1].Type.Optional {
+		x, _ := r.lookup(fields[last-1].Name)
+		if x.data != nil {
+			break
+		}
+		last--
+	}
+	return last
 }
 
 type appError struct {

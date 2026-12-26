@@ -22,7 +22,7 @@ import (
 var update = flag.Bool("update", false, "update transcript golden files")
 
 func TestCommand(t *testing.T) {
-	server, _, _ := testServer(t)
+	server, _ := testServer(t)
 	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
 	file := filepath.Join(t.TempDir(), "script.purl")
 	if err := os.WriteFile(file, []byte("greeter.getUser(id: 2).name"), 0600); err != nil {
@@ -77,8 +77,8 @@ func TestScriptStopsOnError(t *testing.T) {
 		t.Run(source, func(t *testing.T) {
 			s, calls := testSession(t)
 			err := new(Command).script(t.Context(), s, strings.NewReader(source+"\ngreeter.ping()"), io.Discard)
-			if err == nil || !strings.Contains(err.Error(), want) || calls.Load() != 0 {
-				t.Fatalf("script: %v, calls=%d; want %q and no calls", err, calls.Load(), want)
+			if err == nil || !strings.Contains(err.Error(), want) || calls.count() != 0 {
+				t.Fatalf("script: %v, calls=%d; want %q and no calls", err, calls.count(), want)
 			}
 		})
 	}

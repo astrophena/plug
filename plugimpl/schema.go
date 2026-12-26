@@ -242,7 +242,7 @@ func CopySchema(schema *Schema) *Schema {
 	cp.Methods = slices.Clone(schema.Methods)
 	for i := range cp.Methods {
 		cp.Methods[i].Fields = copyFields(cp.Methods[i].Fields)
-		cp.Methods[i].Response = copyTypeExpr(cp.Methods[i].Response)
+		cp.Methods[i].Response = CopyTypeExpr(cp.Methods[i].Response)
 		cp.Methods[i].HTTP = slices.Clone(cp.Methods[i].HTTP)
 	}
 	cp.Types = slices.Clone(schema.Types)
@@ -260,30 +260,28 @@ func CopySchema(schema *Schema) *Schema {
 func copyFields(fields []Field) []Field {
 	fields = slices.Clone(fields)
 	for i := range fields {
-		fields[i].Type = copyTypeExpr(fields[i].Type)
+		fields[i].Type = CopyTypeExpr(fields[i].Type)
 	}
 	return fields
 }
 
-func copyTypeExpr(expr TypeExpr) TypeExpr {
+// CopyTypeExpr returns an independent copy of expr.
+func CopyTypeExpr(expr TypeExpr) TypeExpr {
 	if expr.Element != nil {
-		element := copyTypeExpr(*expr.Element)
+		element := CopyTypeExpr(*expr.Element)
 		expr.Element = &element
 	}
 	if expr.Key != nil {
-		key := copyTypeExpr(*expr.Key)
+		key := CopyTypeExpr(*expr.Key)
 		expr.Key = &key
 	}
 	if expr.Value != nil {
-		value := copyTypeExpr(*expr.Value)
+		value := CopyTypeExpr(*expr.Value)
 		expr.Value = &value
 	}
-	if len(expr.TypeArgs) > 0 {
-		args := make([]TypeExpr, len(expr.TypeArgs))
-		for i, arg := range expr.TypeArgs {
-			args[i] = copyTypeExpr(arg)
-		}
-		expr.TypeArgs = args
+	expr.TypeArgs = slices.Clone(expr.TypeArgs)
+	for i, arg := range expr.TypeArgs {
+		expr.TypeArgs[i] = CopyTypeExpr(arg)
 	}
 	return expr
 }
@@ -309,7 +307,7 @@ func SubstituteTypeExpr(expr TypeExpr, env map[string]TypeExpr) TypeExpr {
 	switch expr.Kind {
 	case TypeExprTypeParam:
 		if sub, ok := env[expr.Name]; ok {
-			sub = copyTypeExpr(sub)
+			sub = CopyTypeExpr(sub)
 			sub.Optional = sub.Optional || expr.Optional
 			return sub
 		}
@@ -467,4 +465,55 @@ type RemoteSchema struct {
 	Fingerprint [32]byte
 	// Source is the peer's formatted schema.
 	Source string
+}
+
+// LookupType returns the named type in schema, or nil if it is absent.
+func LookupType(schema *Schema, name string) *Type {
+	if schema == nil {
+		return nil
+	}
+	for i := range schema.Types {
+		if schema.Types[i].Name == name {
+			return &schema.Types[i]
+		}
+	}
+	return nil
+}
+
+// SpliceCompatible reports whether a pipeline can splice src into dst,
+// ignoring optional markers.
+// A newtype matches its underlying primitive but no other newtype.
+func SpliceCompatible(schema *Schema, src, dst TypeExpr) bool {
+	if src.Kind == TypeExprPrimitive && dst.Kind == TypeExprNamed {
+		src, dst = dst, src
+	}
+	if src.Kind == TypeExprNamed && dst.Kind == TypeExprPrimitive {
+		t := LookupType(schema, src.Name)
+		return t != nil && t.Kind == TypeNewtype && t.Underlying == dst.Name
+	}
+	if src.Kind != dst.Kind {
+		return false
+	}
+	switch src.Kind {
+	case TypeExprPrimitive:
+		return src.Name == dst.Name
+	case TypeExprList:
+		return src.Element != nil && dst.Element != nil && SpliceCompatible(schema, *src.Element, *dst.Element)
+	case TypeExprMap:
+		return src.Key != nil && dst.Key != nil && src.Value != nil && dst.Value != nil &&
+			SpliceCompatible(schema, *src.Key, *dst.Key) &&
+			SpliceCompatible(schema, *src.Value, *dst.Value)
+	case TypeExprNamed:
+		if src.Name != dst.Name || len(src.TypeArgs) != len(dst.TypeArgs) {
+			return false
+		}
+		for i := range src.TypeArgs {
+			if !SpliceCompatible(schema, src.TypeArgs[i], dst.TypeArgs[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }

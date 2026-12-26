@@ -5,7 +5,6 @@
 package plug
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -298,13 +297,6 @@ var codecSaveNoteReq = plugimpl.Codec[saveNoteReq]{
 }
 
 var pipeLookupErrors = plugimpl.ErrorCodec{
-	Match: func(err error) (uint32, error, bool) {
-		var nf *pipeNotFound
-		if errors.As(err, &nf) && nf != nil {
-			return pipeCtorNotFound, nf, true
-		}
-		return 0, nil, false
-	},
 	Encode: func(e *plugimpl.Encoder, err error) (uint32, bool) {
 		var nf *pipeNotFound
 		if !errors.As(err, &nf) || nf == nil {
@@ -330,15 +322,12 @@ type pipeRPCs struct {
 	listPage  plugimpl.RPC[Option[string], pipePage[pipeUser]]
 	saveNote  plugimpl.RPC[saveNoteReq, string]
 	echoU32   plugimpl.RPC[uint32, uint32]
-	takeRaw   plugimpl.RawRPC[plugimpl.Void]
 }
 
 type pipeHandlers struct {
-	listUsers func(context.Context, uint32) ([]pipeUser, error)
-	getUser   func(context.Context, int64) (pipeUser, error)
-	listPage  func(context.Context, Option[string]) (pipePage[pipeUser], error)
-	saveNote  func(context.Context, saveNoteReq) (string, error)
-	echoU32   func(context.Context, uint32) (uint32, error)
+	getUser  func(context.Context, int64) (pipeUser, error)
+	saveNote func(context.Context, saveNoteReq) (string, error)
+	echoU32  func(context.Context, uint32) (uint32, error)
 }
 
 func newPipelineTestServer(t *testing.T, opts ServerOptions, h pipeHandlers) (*Server, pipeRPCs) {
@@ -350,8 +339,8 @@ func newPipelineTestServer(t *testing.T, opts ServerOptions, h pipeHandlers) (*S
 		listPage:  plugimpl.NewRPC(sch, pipeMethodListPage, plugimpl.OptionalCodec(plugimpl.StringCodec), codecPipePageUser, plugimpl.ErrorCodec{}),
 		saveNote:  plugimpl.NewRPC(sch, pipeMethodSaveNote, codecSaveNoteReq, plugimpl.StringCodec, plugimpl.ErrorCodec{}),
 		echoU32:   plugimpl.NewRPC(sch, pipeMethodEchoU32, plugimpl.U32Codec, plugimpl.U32Codec, plugimpl.ErrorCodec{}),
-		takeRaw:   plugimpl.NewRawRPC(sch, pipeMethodTakeRaw, plugimpl.VoidCodec, plugimpl.ErrorCodec{}),
 	}
+	takeRaw := plugimpl.NewRawRPC(sch, pipeMethodTakeRaw, plugimpl.VoidCodec, plugimpl.ErrorCodec{})
 
 	users := map[int64]pipeUser{
 		1: {
@@ -369,10 +358,8 @@ func newPipelineTestServer(t *testing.T, opts ServerOptions, h pipeHandlers) (*S
 		},
 	}
 
-	if h.listUsers == nil {
-		h.listUsers = func(context.Context, uint32) ([]pipeUser, error) {
-			return []pipeUser{users[1], users[2]}, nil
-		}
+	listUsers := func(context.Context, uint32) ([]pipeUser, error) {
+		return []pipeUser{users[1], users[2]}, nil
 	}
 	if h.getUser == nil {
 		h.getUser = func(_ context.Context, id int64) (pipeUser, error) {
@@ -383,22 +370,20 @@ func newPipelineTestServer(t *testing.T, opts ServerOptions, h pipeHandlers) (*S
 			return u, nil
 		}
 	}
-	if h.listPage == nil {
-		h.listPage = func(_ context.Context, cursor Option[string]) (pipePage[pipeUser], error) {
-			cur, ok := cursor.Value()
-			if !ok {
-				return pipePage[pipeUser]{
-					Items:      []pipeUser{users[1]},
-					NextCursor: Some("page2"),
-				}, nil
-			}
-			if cur == "page2" {
-				return pipePage[pipeUser]{
-					Items: []pipeUser{users[2]},
-				}, nil
-			}
-			return pipePage[pipeUser]{}, nil
+	listPage := func(_ context.Context, cursor Option[string]) (pipePage[pipeUser], error) {
+		cur, ok := cursor.Value()
+		if !ok {
+			return pipePage[pipeUser]{
+				Items:      []pipeUser{users[1]},
+				NextCursor: Some("page2"),
+			}, nil
 		}
+		if cur == "page2" {
+			return pipePage[pipeUser]{
+				Items: []pipeUser{users[2]},
+			}, nil
+		}
+		return pipePage[pipeUser]{}, nil
 	}
 	if h.saveNote == nil {
 		h.saveNote = func(_ context.Context, req saveNoteReq) (string, error) {
@@ -415,12 +400,12 @@ func newPipelineTestServer(t *testing.T, opts ServerOptions, h pipeHandlers) (*S
 
 	s := newServer(t, sch, opts)
 	if err := s.RegisterHandlers(
-		plugimpl.NewHandler(rpcs.listUsers, h.listUsers, "ListUsers"),
+		plugimpl.NewHandler(rpcs.listUsers, listUsers, "ListUsers"),
 		plugimpl.NewHandler(rpcs.getUser, h.getUser, "GetUser"),
-		plugimpl.NewHandler(rpcs.listPage, h.listPage, "ListPage"),
+		plugimpl.NewHandler(rpcs.listPage, listPage, "ListPage"),
 		plugimpl.NewHandler(rpcs.saveNote, h.saveNote, "SaveNote"),
 		plugimpl.NewHandler(rpcs.echoU32, h.echoU32, "EchoU32"),
-		plugimpl.NewRawHandler(rpcs.takeRaw, func(context.Context, plugimpl.Void, *RawStream) error { return nil }, "TakeRaw"),
+		plugimpl.NewRawHandler(takeRaw, func(context.Context, plugimpl.Void, *RawStream) error { return nil }, "TakeRaw"),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -739,75 +724,70 @@ func TestPipelineClientFallback(t *testing.T) {
 	})
 }
 
-func serveRejectConn(t testing.TB, s *Server) (net.Conn, <-chan error) {
-	t.Helper()
-	var (
-		conn, peer = net.Pipe()
-		done       = make(chan error, 1)
-		wg         sync.WaitGroup
-	)
-	t.Cleanup(func() {
-		peer.Close()
-		wg.Wait()
-	})
-	wg.Go(func() { done <- s.ServeConn(t.Context(), conn) })
-	return peer, done
+func TestPipelineRejectedFrames(t *testing.T) {
+	// Declare a large op count without supplying the ops.
+	oversized := binary.LittleEndian.AppendUint32([]byte{1, 2}, pipeMethodEchoU32)
+	oversized = binary.AppendUvarint(append(oversized, 0), 100_000)
+
+	ops := []PipelineOp{LiteralOp(nil), LiteralOp(nil), LiteralOp(nil)}
+	cumulative, err := encodePipelinePayload([]pipelineStepSpec{
+		{requestID: 2, methodID: pipeMethodEchoU32, ops: ops},
+		{requestID: 3, methodID: pipeMethodEchoU32, ops: ops},
+	}, DefaultMaxFrameSize, DefaultMaxPipelineOps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := encodePipelinePayload([]pipelineStepSpec{
+		{requestID: 2, methodID: pipeMethodTakeRaw},
+	}, DefaultMaxFrameSize, DefaultMaxPipelineOps)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := map[string]struct {
+		negotiated bool
+		payload    []byte
+		want       string
+	}{
+		"unnegotiated":         {false, []byte{1}, "pipeline frame was not negotiated"},
+		"raw method":           {true, raw, "raw method cannot be called in a pipeline"},
+		"single step op limit": {true, oversized, "pipeline op count exceeds maximum 5"},
+		"cumulative op limit":  {true, cumulative, "pipeline op count exceeds maximum 5"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, _ := newPipelineTestServer(t, ServerOptions{
+					Limits: Limits{MaxPipelineOps: 5},
+				}, pipeHandlers{})
+				conn, peer := net.Pipe()
+				defer peer.Close()
+				done := make(chan error, 1)
+				go func() { done <- s.ServeConn(t.Context(), conn) }()
+
+				if _, _, err := clientHandshake(t.Context(), peer, s.Schema(), false, false, tc.negotiated); err != nil {
+					t.Fatal(err)
+				}
+				f := newFramer(peer, peer, s.Limits(), false)
+				if _, err := f.writeFrame(frame{kind: framePipeline, requestID: 1, payload: tc.payload}); err != nil {
+					t.Fatal(err)
+				}
+				fr, err := f.readFrame()
+				if err != nil {
+					t.Fatal(err)
+				}
+				testutil.AssertEqual(t, fr.kind, frameProtocolError)
+				testutil.AssertEqual(t, ErrorCode(fr.code), ErrorBadRequest)
+				testutil.AssertEqual(t, string(fr.payload), tc.want)
+				if err := <-done; err == nil {
+					t.Fatal("expected ServeConn error")
+				}
+			})
+		})
+	}
 }
 
 func TestPipelineSecurityAndLimits(t *testing.T) {
-	t.Run("unnegotiated rejected", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			s, _ := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
-			peer, done := serveRejectConn(t, s)
-			if _, _, err := clientHandshake(t.Context(), peer, s.Schema(), false, false, false); err != nil {
-				t.Fatal(err)
-			}
-			f := newFramer(peer, peer, s.Limits(), false)
-			if err := f.writePipeline(1, []byte{1}); err != nil {
-				t.Fatal(err)
-			}
-			fr, err := f.readFrame()
-			if err != nil {
-				t.Fatal(err)
-			}
-			testutil.AssertEqual(t, fr.kind, frameProtocolError)
-			testutil.AssertEqual(t, ErrorCode(fr.code), ErrorBadRequest)
-			if err := <-done; err == nil {
-				t.Fatal("expected ServeConn error")
-			}
-		})
-	})
-
-	t.Run("raw method rejected", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			s, _ := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
-			peer, done := serveRejectConn(t, s)
-			if _, _, err := clientHandshake(t.Context(), peer, s.Schema(), false, false, true); err != nil {
-				t.Fatal(err)
-			}
-			payload, err := encodePipelinePayload([]pipelineStepSpec{{
-				requestID: 2,
-				methodID:  pipeMethodTakeRaw,
-			}}, DefaultMaxFrameSize, DefaultMaxPipelineOps)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f := newFramer(peer, peer, s.Limits(), false)
-			if err := f.writePipeline(1, payload); err != nil {
-				t.Fatal(err)
-			}
-			fr, err := f.readFrame()
-			if err != nil {
-				t.Fatal(err)
-			}
-			testutil.AssertEqual(t, fr.kind, frameProtocolError)
-			testutil.AssertEqual(t, ErrorCode(fr.code), ErrorBadRequest)
-			if err := <-done; err == nil {
-				t.Fatal("expected ServeConn error")
-			}
-		})
-	})
-
 	t.Run("amplification bounded by MaxFrameSize", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			s, rpcs := newPipelineTestServer(t, ServerOptions{
@@ -824,15 +804,9 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 
 			p := c.Pipeline()
 			u := p.Call(rpcs.getUser, 1)
-			// Splice 200-byte string 4 times -> 800 bytes > 512 MaxFrameSize.
-			ops := []PipelineOp{
-				SpliceOp(u.Step(), []PathSegment{FieldPath("name")}, plugimpl.PrimitiveType("string")),
-				LiteralOp([]byte{2}),
-				SpliceOp(u.Step(), []PathSegment{FieldPath("name")}, plugimpl.PrimitiveType("string")),
-				SpliceOp(u.Step(), []PathSegment{FieldPath("name")}, plugimpl.PrimitiveType("string")),
-				SpliceOp(u.Step(), []PathSegment{FieldPath("name")}, plugimpl.PrimitiveType("string")),
-				SpliceOp(u.Step(), []PathSegment{FieldPath("name")}, plugimpl.PrimitiveType("string")),
-			}
+			// A title and two map entries exceed the frame limit after splicing.
+			name := SpliceOp(u.Step(), []PathSegment{FieldPath("name")}, plugimpl.PrimitiveType("string"))
+			ops := []PipelineOp{name, LiteralOp([]byte{2}), name, name, name, name}
 			amp := p.CallOps(rpcs.saveNote, ops)
 			if err := p.Do(t.Context()); err != nil {
 				t.Fatal(err)
@@ -840,68 +814,6 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 			_, err := amp.Value()
 			checkError(t, err, ErrorPipeline, "exceeds maximum frame size")
 		})
-	})
-
-	t.Run("ops limit rejected before allocation", func(t *testing.T) {
-		for name, tc := range map[string]struct {
-			payload func() []byte
-		}{
-			"single step exceeds limit": {
-				payload: func() []byte {
-					var b []byte
-					b = binary.AppendUvarint(b, 1) // 1 step
-					b = binary.AppendUvarint(b, 2) // step reqID
-					b = binary.LittleEndian.AppendUint32(b, pipeMethodEchoU32)
-					b = append(b, 0)                     // flags
-					b = binary.AppendUvarint(b, 100_000) // huge opCount
-					return b
-				},
-			},
-			"cumulative ops across steps exceed limit": {
-				payload: func() []byte {
-					var b []byte
-					b = binary.AppendUvarint(b, 3) // 3 steps x 3 ops = 9 > 8
-					for i := range 3 {
-						b = binary.AppendUvarint(b, uint64(i+2))
-						b = binary.LittleEndian.AppendUint32(b, pipeMethodEchoU32)
-						b = append(b, 0)
-						b = binary.AppendUvarint(b, 3)
-						for range 3 {
-							b = append(b, byte(opLiteral), 0)
-						}
-					}
-					return b
-				},
-			},
-		} {
-			t.Run(name, func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					s, _ := newPipelineTestServer(t, ServerOptions{
-						Limits: Limits{MaxPipelineOps: 8},
-					}, pipeHandlers{})
-					peer, done := serveRejectConn(t, s)
-					if _, _, err := clientHandshake(t.Context(), peer, s.Schema(), false, false, true); err != nil {
-						t.Fatal(err)
-					}
-					f := newFramer(peer, peer, s.Limits(), false)
-					if err := f.writePipeline(1, tc.payload()); err != nil {
-						t.Fatal(err)
-					}
-					fr, err := f.readFrame()
-					if err != nil {
-						t.Fatal(err)
-					}
-					testutil.AssertEqual(t, fr.kind, frameProtocolError)
-					testutil.AssertEqual(t, ErrorCode(fr.code), ErrorBadRequest)
-					if !strings.Contains(string(fr.payload), "op count exceeds maximum") {
-						t.Fatalf("error payload = %q; want op count limit message", string(fr.payload))
-					}
-					if err := <-done; err == nil {
-						t.Fatal("expected ServeConn error")
-					}
-				})
-			})
-		}
 	})
 
 	t.Run("early intermediate release bounds retained memory", func(t *testing.T) {
@@ -1110,6 +1022,7 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 				step0Canceled = make(chan struct{})
 				step2Started  = make(chan struct{})
 				releaseStep2  = make(chan struct{})
+				releaseReuse  = make(chan struct{})
 				unblockStep2  = sync.OnceFunc(func() { close(releaseStep2) })
 				step2Seen     atomic.Bool
 			)
@@ -1124,19 +1037,23 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 						close(step0Canceled)
 						return 0, ctx.Err()
 					case 20:
-						if step2Seen.CompareAndSwap(false, true) {
-							close(step2Started)
-							select {
-							case <-releaseStep2:
-								return n, nil
-							case <-ctx.Done():
-								return 0, ctx.Err()
-							}
+						if step2Seen.Swap(true) {
+							return n, nil
 						}
-						return n, nil
-					default:
-						return n, nil
+						close(step2Started)
+						select {
+						case <-releaseStep2:
+						case <-ctx.Done():
+							return 0, ctx.Err()
+						}
+					case 99:
+						select {
+						case <-releaseReuse:
+						case <-ctx.Done():
+							return 0, ctx.Err()
+						}
 					}
+					return n, nil
 				},
 			})
 
@@ -1157,7 +1074,7 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.writePipeline(1, payload); err != nil {
+			if _, err := f.writeFrame(frame{kind: framePipeline, requestID: 1, payload: payload}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1179,7 +1096,13 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 			testutil.AssertEqual(t, fr.kind, frameProtocolError)
 			testutil.AssertEqual(t, ErrorCode(fr.code), ErrorDependencyFailed)
 
-			// Independent sibling branch (steps 2 and 3) completes normally.
+			// Reuse the canceled ID while the sibling branch is still running.
+			arg99, _ := plugimpl.Encode(plugimpl.U32Codec, uint32(99), DefaultMaxListElements)
+			if err := f.writeRequest(10, pipeMethodEchoU32, arg99); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+
 			unblockStep2()
 			got := make(map[uint64]uint32, 2)
 			for range 2 {
@@ -1197,11 +1120,9 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 			testutil.AssertEqual(t, got[12], uint32(20))
 			testutil.AssertEqual(t, got[13], uint32(20))
 
-			// Canceled step ID 10 can be reused cleanly on the same connection.
-			arg99, _ := plugimpl.Encode(plugimpl.U32Codec, uint32(99), DefaultMaxListElements)
-			if err := f.writeRequest(10, pipeMethodEchoU32, arg99); err != nil {
-				t.Fatal(err)
-			}
+			// Cleaning up the pipeline must leave the new request alone.
+			synctest.Wait()
+			close(releaseReuse)
 			fr, err = f.readFrame()
 			if err != nil {
 				t.Fatal(err)
@@ -1252,7 +1173,7 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := f.writePipeline(1, payload); err != nil {
+			if _, err := f.writeFrame(frame{kind: framePipeline, requestID: 1, payload: payload}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1336,7 +1257,7 @@ func TestExtractWireValueBounds(t *testing.T) {
 	}
 	missingKey, _ := plugimpl.Encode(plugimpl.StringCodec, "b", 10)
 	_, _, err = extractWireValue(sch, plugimpl.MapType(plugimpl.PrimitiveType("string"), plugimpl.PrimitiveType("string")), mapBytes, []PathSegment{MapKeyPath(missingKey)}, Limits{MaxListElements: 10})
-	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("not found")) {
+	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("missing map key err = %v; want not found", err)
 	}
 }

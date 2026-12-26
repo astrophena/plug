@@ -247,15 +247,6 @@ func (f *framer) writeCancel(requestID uint64) error {
 	return err
 }
 
-func (f *framer) writePipeline(pipelineID uint64, payload []byte) error {
-	_, err := f.writeFrame(frame{
-		kind:      framePipeline,
-		requestID: pipelineID,
-		payload:   payload,
-	})
-	return err
-}
-
 func (f *framer) writeLocked(v frame) (payloadStats, error) {
 	stats := payloadStats{
 		size: len(v.payload),

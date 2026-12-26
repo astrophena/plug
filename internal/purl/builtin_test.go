@@ -114,7 +114,7 @@ func TestHelperCancellation(t *testing.T) {
 					},
 				},
 			}
-			_, err := builtins()[name].invoke(ctx, []value{
+			_, err := builtins()[name].call(ctx, newSession(nil, &greeter.Schema), []value{
 				{
 					data: []value{integer(1), integer(2)},
 				},
@@ -183,11 +183,7 @@ func TestGroupEquality(t *testing.T) {
 
 	for _, name := range []string{"uniqueBy", "groupBy"} {
 		t.Run(name, func(t *testing.T) {
-			fn := &function{
-				params: []string{"x"},
-				invoke: func(_ context.Context, args []value) (value, error) { return args[0], nil },
-			}
-			v, err := groupList(t.Context(), nil, name, xs, fn)
+			v, err := groupList(t.Context(), name, xs, xs)
 			if err != nil {
 				t.Fatal(err)
 			}

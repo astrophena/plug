@@ -224,7 +224,7 @@ var replOutput = strings.NewReplacer("\x1b[J\x1b[2K\r", "", " \b", "")
 func TestREPLTerminal(t *testing.T) {
 	t.Parallel()
 
-	server, calls, waiting := testServer(t)
+	server, calls := testServer(t)
 	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
 	r := startREPL(t, endpoint, 30)
 	greeting := r.until(t, replPrompt)
@@ -253,8 +253,8 @@ func TestREPLTerminal(t *testing.T) {
 	r.until(t, "saved (deferred)\r\n"+replPrompt)
 	r.send(t, "saved[0].name\r")
 	r.until(t, "\r\n\"Alice\"\r\n"+replPrompt)
-	if calls.Load() != 2 {
-		t.Fatalf("calls = %d, want 2", calls.Load())
+	if calls.count() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.count())
 	}
 	r.send(t, "missing()\r")
 	r.until(t, "unknown name \"missing\"\r\n"+replPrompt)
@@ -272,7 +272,7 @@ func TestREPLTerminal(t *testing.T) {
 	r.until(t, "\r\n)\r\n"+replPrompt)
 	r.send(t, "greeter.getUser(id: -1)\r")
 	select {
-	case <-waiting:
+	case <-calls.waiting:
 	case <-time.After(5 * time.Second):
 		t.Fatal("RPC did not start")
 	}
@@ -294,7 +294,7 @@ func TestREPLTerminal(t *testing.T) {
 func TestREPLJSON(t *testing.T) {
 	t.Parallel()
 
-	server, _, _ := testServer(t)
+	server, _ := testServer(t)
 	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
 	r := startREPL(t, endpoint, 30, "PURL_TEST_JSON=1", "NO_COLOR=")
 	r.until(t, replPrompt)
@@ -312,14 +312,14 @@ func TestREPLJSON(t *testing.T) {
 func TestREPLPager(t *testing.T) {
 	t.Parallel()
 
-	server, calls, _ := testServer(t)
+	server, calls := testServer(t)
 	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
 	page := t.TempDir() + "/page"
 	pager := fmt.Sprintf("%q -test.run=^TestPagerChild$", os.Args[0])
 	r := startREPL(t, endpoint, 5, "NO_COLOR=", "NO_PAGER=", "PAGER="+pager, "PURL_TEST_PAGER=normal", "PURL_TEST_PAGE="+page)
 	r.until(t, replPrompt)
 	r.page(t, "greeter.listUsers(limit: 2)")
-	if calls.Load() != 1 {
+	if calls.count() != 1 {
 		t.Fatal("pager repeated the request")
 	}
 	text, err := os.ReadFile(page)
@@ -334,7 +334,7 @@ func TestREPLPager(t *testing.T) {
 	// available without another RPC.
 	r.send(t, "_[0].name\r")
 	r.until(t, "\r\n\x1b[32m\"Alice\"\x1b[39m\r\n"+replPrompt)
-	if calls.Load() != 1 {
+	if calls.count() != 1 {
 		t.Fatal("reading the result repeated the request")
 	}
 	r.page(t, ":schema")
@@ -356,7 +356,7 @@ func TestREPLPager(t *testing.T) {
 func TestREPLPagerFallback(t *testing.T) {
 	t.Parallel()
 
-	server, _, _ := testServer(t)
+	server, _ := testServer(t)
 	endpoint := serveTest(t, server, "tcp", "127.0.0.1:0")
 	pager := fmt.Sprintf("%q -test.run=^TestPagerChild$", os.Args[0])
 	broken := t.TempDir() + "/pager"

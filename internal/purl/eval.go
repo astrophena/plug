@@ -93,7 +93,7 @@ func (f *function) call(ctx context.Context, s *session, args []value) (value, e
 	if f.invokeSession != nil {
 		return f.invokeSession(ctx, s, args)
 	}
-	if !f.preservePromises && s != nil {
+	if !f.preservePromises {
 		var err error
 		args, err = s.resolveAll(ctx, args)
 		if err != nil {
@@ -159,7 +159,7 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 				}
 			} else {
 				fn.invoke = func(ctx context.Context, args []value) (value, error) {
-					r, err := s.coercePlanFields(ctx, ctor.Fields, args)
+					r, err := s.coerceFields(ctx, ctor.Fields, args)
 					if err != nil {
 						return value{}, err
 					}
@@ -235,7 +235,7 @@ func (s *session) execute(ctx context.Context, st stmt) (value, bool, error) {
 	if s.trace {
 		trace = &execTrace{}
 	}
-	plan := newPipelinePlan(s, trace)
+	plan := &pipelinePlan{s: s, batch: newPlanBatch(), trace: trace}
 	s.plan = plan
 	defer func() {
 		s.plan = nil
@@ -266,26 +266,18 @@ func (s *session) force(ctx context.Context, b *binding) (value, error) {
 	}
 
 	v, err := s.eval(ctx, b.env, b.x)
-	if err != nil {
-		b.value, b.err = value{}, err
-		b.done = true
-		b.env = nil
-		b.x = expr{}
-		return value{}, err
-	}
-	if s.plan != nil && containsPromise(v) {
+	if err == nil && s.plan != nil && containsPromise(v) {
 		markBatchWanted(s.plan.batch, v)
 		s.plan.batch.bindings[b] = v
-		s.plan.batch.bindingOrder = append(s.plan.batch.bindingOrder, b)
 		return v, nil
 	}
 
-	b.value, b.err = v, nil
-	b.done = true
 	// The result replaces the captured scope and expression.
-	b.env = nil
-	b.x = expr{}
-	return b.value, b.err
+	if err != nil {
+		v = value{}
+	}
+	*b = binding{done: true, value: v, err: err}
+	return v, err
 }
 
 func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err error) {
@@ -416,7 +408,7 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 				return value{}, err
 			}
 			if p, ok := v.data.(*promise); ok {
-				return s.selectPromise(p, n.name)
+				return s.selectPromise(p, v.typ, n.name)
 			}
 			switch v.data.(type) {
 			case *deferredUnary, *deferredBinary:
@@ -425,12 +417,7 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 					return value{}, err
 				}
 			}
-			if r, ok := v.data.(*record); ok {
-				if f, ok := r.lookup(n.name); ok {
-					return f, nil
-				}
-			}
-			return value{}, fmt.Errorf("%s has no field %q", typeName(v), n.name)
+			return selectField(v, n.name)
 		case indexExpr:
 			return s.evalIndex(ctx, env, n)
 		case listExpr:
@@ -489,6 +476,15 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 	}
 }
 
+func selectField(v value, name string) (value, error) {
+	if r, ok := v.data.(*record); ok {
+		if f, ok := r.lookup(name); ok {
+			return f, nil
+		}
+	}
+	return value{}, fmt.Errorf("%s has no field %q", typeName(v), name)
+}
+
 func (s *session) evalUnary(ctx context.Context, env *scope, pos scanner.Position, n unaryExpr) (value, error) {
 	v, err := s.eval(ctx, env, n.x)
 	if err != nil {
@@ -543,7 +539,7 @@ func (s *session) evalIndex(ctx context.Context, env *scope, n indexExpr) (value
 		return value{}, err
 	}
 	if p, ok := v.data.(*promise); ok {
-		return s.indexPromise(ctx, p, i)
+		return s.indexPromise(ctx, p, v.typ, i)
 	}
 	switch v.data.(type) {
 	case *deferredUnary, *deferredBinary:
@@ -727,7 +723,7 @@ func (s *session) method(info plug.Method) *function {
 			rpc = &m
 		}
 
-		if s.plan != nil && s.client != nil && s.client.SupportsPipelines() {
+		if s.plan != nil && s.client.SupportsPipelines() {
 			return s.planCall(ctx, info, *rpc, args)
 		}
 
@@ -735,26 +731,29 @@ func (s *session) method(info plug.Method) *function {
 		if err != nil {
 			return value{}, err
 		}
-		r, err := s.coerceFields(info.Fields, resolved)
+		r, err := s.coerceFields(ctx, info.Fields, resolved)
 		if err != nil {
 			return value{}, err
 		}
 
-		started := time.Now()
-		resp, err := s.client.Call(ctx, *rpc, value{
-			data: r,
-		})
-		if s.plan != nil && s.plan.trace != nil {
-			s.plan.trace.recordRound(traceRound{
-				pipelined: false,
-				duration:  time.Since(started),
-				steps: []traceStep{{
-					method: info.Name,
-					err:    err,
-				}},
-			})
-		}
-		return resp, err
+		return s.call(ctx, rpc, r, info.Name)
 	}
 	return fn
+}
+
+func (s *session) call(ctx context.Context, rpc *plugimpl.RPC[value, value], r *record, method string) (value, error) {
+	started := time.Now()
+	resp, err := s.client.Call(ctx, *rpc, value{
+		data: r,
+	})
+	if s.plan != nil && s.plan.trace != nil {
+		s.plan.trace.recordRound(traceRound{
+			duration: time.Since(started),
+			steps: []traceStep{{
+				method: method,
+				failed: err != nil,
+			}},
+		})
+	}
+	return resp, err
 }
