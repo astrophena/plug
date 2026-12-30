@@ -361,7 +361,8 @@ func TestServerPermissions(t *testing.T) {
 				Authorize: func(context.Context, Principal, string, Method, any) error { return nil },
 			},
 		})
-		m = plugimpl.NewRPC(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
+		// Older bindings still declare echo public. The server's permission applies.
+		m = plugimpl.NewRPC(echoSchema("string"), 1, plugimpl.StringCodec, plugimpl.StringCodec, plugimpl.ErrorCodec{})
 	)
 	if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(_ context.Context, v string) (string, error) { return v, nil }, "Echo")); err != nil {
 		t.Fatal(err)

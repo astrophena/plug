@@ -433,15 +433,23 @@ func ValidateSchema(schema *Schema) error {
 
 // LookupMethod returns the method with id.
 func LookupMethod(schema *Schema, id uint32) (Method, bool) {
-	if schema == nil {
+	m := findMethod(schema, id)
+	if m == nil {
 		return Method{}, false
 	}
-	for _, method := range schema.Methods {
-		if method.ID == id {
-			return method, true
+	return *m, true
+}
+
+func findMethod(schema *Schema, id uint32) *Method {
+	if schema == nil {
+		return nil
+	}
+	for i := range schema.Methods {
+		if schema.Methods[i].ID == id {
+			return &schema.Methods[i]
 		}
 	}
-	return Method{}, false
+	return nil
 }
 
 // LookupConstructor returns the constructor with id.
@@ -449,10 +457,11 @@ func LookupConstructor(schema *Schema, id uint32) (Constructor, bool) {
 	if schema == nil {
 		return Constructor{}, false
 	}
-	for _, typ := range schema.Types {
-		for _, constructor := range typ.Constructors {
-			if constructor.ID == id {
-				return constructor, true
+	for i := range schema.Types {
+		ctors := schema.Types[i].Constructors
+		for j := range ctors {
+			if ctors[j].ID == id {
+				return ctors[j], true
 			}
 		}
 	}

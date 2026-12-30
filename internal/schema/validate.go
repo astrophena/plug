@@ -539,15 +539,13 @@ func (t *typeTable) validateMapKeyConstraints(s *Schema) error {
 	if len(t.params) == 0 {
 		return nil
 	}
-	generic := make(map[string]plug.Type, len(t.params))
-	for name, params := range t.params {
-		typ := plug.Type{TypeParams: params}
+	needs := inferMapKeyParams(t.params, func(name string, visit func(*plug.TypeExpr)) {
 		for _, c := range t.groups[name] {
-			typ.Constructors = append(typ.Constructors, plug.Constructor{Fields: runtimeFields(c.fields)})
+			for i := range c.fields {
+				walkType(&c.fields[i].typ, visit)
+			}
 		}
-		generic[name] = typ
-	}
-	needs := MapKeyParams(generic)
+	})
 	var check func(plug.TypeExpr, Position) error
 	check = func(ref plug.TypeExpr, pos Position) error {
 		switch ref.Kind {
@@ -589,36 +587,46 @@ func (t *typeTable) validateMapKeyConstraints(s *Schema) error {
 
 // MapKeyParams reports which parameters of each validated type must be valid map keys.
 func MapKeyParams(types map[string]plug.Type) map[string]map[string]bool {
-	needs := make(map[string]map[string]bool)
+	params := make(map[string][]string)
+	for name, typ := range types {
+		if len(typ.TypeParams) > 0 {
+			params[name] = typ.TypeParams
+		}
+	}
+	return inferMapKeyParams(params, func(name string, visit func(*plug.TypeExpr)) {
+		for _, c := range types[name].Constructors {
+			for i := range c.Fields {
+				walkType(&c.Fields[i].Type, visit)
+			}
+		}
+	})
+}
+
+func inferMapKeyParams(params map[string][]string, walkFields func(string, func(*plug.TypeExpr))) map[string]map[string]bool {
+	needs := make(map[string]map[string]bool, len(params))
 	// Types cannot be recursive, so we can follow uses like
 	// Wrapper<T> containing Dict<T, string> in a single pass.
 	var visit func(string) map[string]bool
 	visit = func(name string) map[string]bool {
-		if params, ok := needs[name]; ok {
-			return params
+		if keys, ok := needs[name]; ok {
+			return keys
 		}
-		params := make(map[string]bool)
-		for _, c := range types[name].Constructors {
-			for _, f := range c.Fields {
-				walkType(&f.Type, func(ref *plug.TypeExpr) {
-					if ref.Kind == plug.TypeExprMap && ref.Key.Kind == plug.TypeExprTypeParam {
-						params[ref.Key.Name] = true
-					}
-					for i, arg := range ref.TypeArgs {
-						if arg.Kind == plug.TypeExprTypeParam && visit(ref.Name)[types[ref.Name].TypeParams[i]] {
-							params[arg.Name] = true
-						}
-					}
-				})
+		keys := make(map[string]bool)
+		walkFields(name, func(ref *plug.TypeExpr) {
+			if ref.Kind == plug.TypeExprMap && ref.Key.Kind == plug.TypeExprTypeParam {
+				keys[ref.Key.Name] = true
 			}
-		}
-		needs[name] = params
-		return params
+			for i, arg := range ref.TypeArgs {
+				if arg.Kind == plug.TypeExprTypeParam && visit(ref.Name)[params[ref.Name][i]] {
+					keys[arg.Name] = true
+				}
+			}
+		})
+		needs[name] = keys
+		return keys
 	}
-	for name, typ := range types {
-		if len(typ.TypeParams) > 0 {
-			visit(name)
-		}
+	for name := range params {
+		visit(name)
 	}
 	return needs
 }

@@ -137,8 +137,8 @@ func (r *callResult) observe(s *Server, stats payloadStats) {
 	r.observeCtx = nil
 }
 
-func (s *Server) invokeFramed(ctx context.Context, entry handlerEntry, payload []byte) callResult {
-	call, request, result, ok := s.beginCall(ctx, entry.info, entry.reg.Decode, payload)
+func (s *Server) invokeFramed(ctx context.Context, entry *handlerEntry, payload []byte) callResult {
+	call, request, result, ok := s.beginCall(ctx, entry, payload)
 	if !ok {
 		return result
 	}
@@ -196,7 +196,7 @@ func protocolResult(code ErrorCode, message string, fatal bool) callResult {
 type callState struct {
 	server       *Server
 	ctx          context.Context
-	method       Method
+	method       *Method
 	principal    Principal
 	hasPrincipal bool
 	started      time.Time
@@ -204,18 +204,17 @@ type callState struct {
 
 func (s *Server) beginCall(
 	ctx context.Context,
-	method Method,
-	decode func([]byte, uint32, uint64) (any, error),
+	entry *handlerEntry,
 	payload []byte,
 ) (callState, any, callResult, bool) {
-	c := s.newCall(ctx, method)
-	request, err := decode(payload, s.limits.MaxListElements, s.limits.MaxDecodeBytes)
+	c := s.newCall(ctx, entry.info)
+	request, err := entry.reg.Decode(payload, s.limits.MaxListElements, s.limits.MaxDecodeBytes)
 	if err != nil {
 		return c, request, c.reject(
 			StageDecodeRequest,
 			err,
 			ErrorBadRequest,
-			fmt.Sprintf("decode %s request: %v", method.Name, err),
+			fmt.Sprintf("decode %s request: %v", entry.info.Name, err),
 			true,
 		), false
 	}
@@ -223,7 +222,7 @@ func (s *Server) beginCall(
 	return c, request, result, ok
 }
 
-func (s *Server) newCall(ctx context.Context, method Method) callState {
+func (s *Server) newCall(ctx context.Context, method *Method) callState {
 	principal, found := PrincipalFromContext(ctx)
 	c := callState{
 		server:       s,
@@ -253,7 +252,7 @@ func (c *callState) authorize(request any) (callResult, bool) {
 			false,
 		), false
 	}
-	if err := c.server.security.Authorize(c.ctx, c.principal, c.method.Permission, c.method, request); err != nil {
+	if err := c.server.security.Authorize(c.ctx, c.principal, c.method.Permission, *c.method, request); err != nil {
 		return c.reject(
 			StageAuthorize,
 			err,
@@ -313,7 +312,7 @@ func (c *callState) succeed(result callResult, duration time.Duration) callResul
 func (c *callState) report(stage ErrorStage, err error) {
 	c.server.safeReportError(c.ctx, ErrorEvent{
 		Stage:     stage,
-		Method:    c.method,
+		Method:    *c.method,
 		Principal: c.principal,
 		Err:       err,
 	})
@@ -325,7 +324,7 @@ func (c *callState) complete(result callResult, duration time.Duration, outcome 
 	}
 	result.observeCtx = c.ctx
 	result.event = CallEvent{
-		Method:          c.method,
+		Method:          *c.method,
 		Principal:       c.principal,
 		HasPrincipal:    c.hasPrincipal,
 		Duration:        time.Since(c.started),

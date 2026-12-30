@@ -284,9 +284,7 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 	defer func() {
 		s.depth--
 		if err == nil && op != "" {
-			if containsPromise(v) {
-				v, err = s.resolve(ctx, v)
-			}
+			v, err = s.resolve(ctx, v)
 			if err == nil {
 				if _, ok := v.data.(bool); !ok {
 					err = &evalError{

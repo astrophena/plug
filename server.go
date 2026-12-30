@@ -31,7 +31,7 @@ type Server struct {
 	reportError  ErrorReporter
 
 	handlersMu sync.Mutex
-	handlers   map[uint32]handlerEntry
+	handlers   map[uint32]*handlerEntry
 	sealed     atomic.Bool
 
 	shutdownMu   sync.Mutex
@@ -42,8 +42,9 @@ type Server struct {
 	activeCalls  sync.WaitGroup
 }
 
+// A handlerEntry is shared by all calls and stays immutable after registration.
 type handlerEntry struct {
-	info Method
+	info *Method
 	reg  plugimpl.Handler
 }
 
@@ -63,7 +64,7 @@ func NewServer(schema *Schema, opts ServerOptions) (*Server, error) {
 		security:     opts.Security,
 		observeCall:  opts.ObserveCall,
 		reportError:  opts.ReportError,
-		handlers:     make(map[uint32]handlerEntry),
+		handlers:     make(map[uint32]*handlerEntry),
 		serverCtx:    serverCtx,
 		cancelCalls:  cancelCalls,
 		shutdownDone: make(chan struct{}),
@@ -148,12 +149,12 @@ func (s *Server) RegisterHandlers(handlers ...plugimpl.Handler) error {
 		return fmt.Errorf("plug: cannot register handlers after serving started")
 	}
 
-	staged := make(map[uint32]handlerEntry, len(handlers))
+	staged := make(map[uint32]*handlerEntry, len(handlers))
 	for _, h := range handlers {
-		if err := plugimpl.ValidateMethod(h.Schema, s.schema, h.ID, h.Raw); err != nil {
+		info, err := plugimpl.ResolveMethod(h.Schema, s.schema, h.ID, h.Raw)
+		if err != nil {
 			return err
 		}
-		info, _ := plugimpl.LookupMethod(s.schema, h.ID)
 		if err := validateHandler(info, h); err != nil {
 			return err
 		}
@@ -163,7 +164,7 @@ func (s *Server) RegisterHandlers(handlers ...plugimpl.Handler) error {
 		if _, ok := staged[h.ID]; ok {
 			return fmt.Errorf("plug: duplicate handler for method %s", info.Name)
 		}
-		staged[h.ID] = handlerEntry{
+		staged[h.ID] = &handlerEntry{
 			info: info,
 			reg:  h,
 		}
@@ -173,7 +174,7 @@ func (s *Server) RegisterHandlers(handlers ...plugimpl.Handler) error {
 	return nil
 }
 
-func validateHandler(info Method, h plugimpl.Handler) error {
+func validateHandler(info *Method, h plugimpl.Handler) error {
 	if h.Decode == nil {
 		return fmt.Errorf("plug: request decoder for method %s (0x%08x) is nil", info.Name, h.ID)
 	}
@@ -478,7 +479,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 		entry, ok := s.handlers[fr.code]
 		if ok && entry.reg.Raw {
 			if requests != 1 || calls.activeCount() != 0 {
-				serveErr = s.rejectFrame(ctx, f, fr.requestID, entry.info, principal, "raw method must be the first request on a dedicated connection")
+				serveErr = s.rejectFrame(ctx, f, fr.requestID, *entry.info, principal, "raw method must be the first request on a dedicated connection")
 				break
 			}
 			serveErr = s.serveRawCall(callCtx, conn, r, f, fr, entry)
@@ -559,7 +560,7 @@ func (s *Server) serveCall(
 	call activeCall,
 	id uint64,
 	payload []byte,
-	entry handlerEntry,
+	entry *handlerEntry,
 ) {
 	defer s.activeCalls.Done()
 	defer calls.releaseSlot()
@@ -579,11 +580,11 @@ func (s *Server) serveCall(
 	}
 }
 
-func (s *Server) writeCallResult(ctx context.Context, f *framer, id uint64, method Method, result *callResult) error {
+func (s *Server) writeCallResult(ctx context.Context, f *framer, id uint64, method *Method, result *callResult) error {
 	stats, err := f.writeResult(id, result.kind, result.code, result.payload)
 	result.observe(s, stats)
 	if err != nil {
-		s.reportWriteError(ctx, method, err)
+		s.reportWriteError(ctx, *method, err)
 	}
 	return err
 }

@@ -7,6 +7,7 @@ package plugimpl
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -85,7 +86,17 @@ func TestCodecs(t *testing.T) {
 		"void": func(t *testing.T) { checkCodec(t, VoidCodec, Void{}, nil) },
 		"list": func(t *testing.T) { checkCodec(t, ListCodec(I32Codec), []int32{1, 2, 3}, []byte{3, 2, 4, 6}) },
 		"optional": func(t *testing.T) {
-			checkCodec(t, OptionalCodec(StringCodec), Some("value"), []byte{1, 5, 'v', 'a', 'l', 'u', 'e'})
+			c := OptionalCodec(StringCodec)
+			data := mustEncode(t, c, Some("value"))
+			testutil.AssertEqual(t, data, []byte{1, 5, 'v', 'a', 'l', 'u', 'e'})
+			// A trailing optional can be omitted entirely.
+			for n, want := range map[int]Option[string]{0: None[string](), len(data): Some("value")} {
+				got, err := Decode(c, data[:n], maxListElements, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testutil.AssertEqual(t, got, want)
+			}
 		},
 		"time epoch": func(t *testing.T) {
 			checkCodec(t, TimeCodec, time.Unix(0, 0).UTC(), []byte{0, 0})
@@ -160,11 +171,17 @@ func TestDelimitedValueEncoding(t *testing.T) {
 	}
 	testutil.AssertEqual(t, e.Data()[:2], []byte{0x80, 0x01})
 
-	e.data = e.data[:0]
-	body = e.BeginSum(0x12345678)
-	e.EndValue(body)
-	want := []byte{0x78, 0x56, 0x34, 0x12, 0}
-	testutil.AssertEqual(t, e.Data(), want)
+	sum := Codec[uint32]{
+		Encode: func(e *Encoder, id uint32) {
+			e.EndValue(e.BeginSum(id))
+		},
+		Decode: func(d *Decoder) uint32 {
+			id, outer := d.BeginSum()
+			d.FinishValue(outer)
+			return id
+		},
+	}
+	checkCodec(t, sum, 0x12345678, []byte{0x78, 0x56, 0x34, 0x12, 0})
 }
 
 func TestOptionalTailCompatibility(t *testing.T) {
@@ -237,6 +254,21 @@ func TestOptionalTailCompatibility(t *testing.T) {
 	}, []byte{4, 84, 0, 1, 0})
 }
 
+func TestDecoderRecordBounds(t *testing.T) {
+	// The varint continues outside the record. The final byte belongs to
+	// the enclosing value and must not complete the varint.
+	d := pooledDecoder([]byte{1, 0x80, 1}, maxListElements, 0)
+	defer releaseDecoder(d)
+	outer := d.BeginRecord()
+	if got := d.U64(); got != 0 || d.Err() != io.ErrUnexpectedEOF {
+		t.Fatalf("U64() = %d, error = %v", got, d.Err())
+	}
+	d.FinishValue(outer)
+	if d.Bool() || d.Done() != io.ErrUnexpectedEOF {
+		t.Fatal("decoder continued after a truncated varint")
+	}
+}
+
 func TestCodecFailures(t *testing.T) {
 	cases := map[string]struct {
 		run  func() error
@@ -248,6 +280,20 @@ func TestCodecFailures(t *testing.T) {
 				return err
 			},
 			want: "invalid boolean",
+		},
+		"signed varint overflow": {
+			run: func() error {
+				_, err := Decode(I64Codec, bytes.Repeat([]byte{0xff}, 11), 0, 0)
+				return err
+			},
+			want: "plug: signed varint overflows 64 bits",
+		},
+		"unsigned varint overflow": {
+			run: func() error {
+				_, err := Decode(U64Codec, bytes.Repeat([]byte{0xff}, 11), 0, 0)
+				return err
+			},
+			want: "plug: unsigned varint overflows 64 bits",
 		},
 		"invalid UTF-8": {
 			run: func() error {
@@ -276,35 +322,6 @@ func TestCodecFailures(t *testing.T) {
 				return err
 			},
 			want: "trailing bytes",
-		},
-		"truncated": {
-			run: func() error {
-				_, err := Decode(U64Codec, []byte{0x80}, 0, 0)
-				return err
-			},
-			want: "unexpected EOF",
-		},
-		"truncated list": {
-			run: func() error {
-				_, err := Decode(ListCodec(U64Codec), []byte{2, 1}, maxListElements, 0)
-				return err
-			},
-			want: "unexpected EOF",
-		},
-		"bounded record": {
-			run: func() error {
-				codec := Codec[Void]{
-					Decode: func(d *Decoder) Void {
-						body := d.BeginRecord()
-						d.U64()
-						d.FinishValue(body)
-						return Void{}
-					},
-				}
-				_, err := Decode(codec, []byte{1, 0x80, 0}, 0, 0)
-				return err
-			},
-			want: "unexpected EOF",
 		},
 		"i32 overflow": {
 			run: func() error {
@@ -361,6 +378,11 @@ func checkCodec[T any](t *testing.T, c Codec[T], v T, want []byte) {
 	data := mustEncode(t, c, v)
 	testutil.AssertEqual(t, string(data), string(want))
 
+	for i := range want {
+		if _, err := Decode(c, want[:i], maxListElements, 0); err != io.ErrUnexpectedEOF {
+			t.Fatalf("Decode(%x) error = %v, want unexpected EOF", want[:i], err)
+		}
+	}
 	got, err := Decode(c, want, maxListElements, 0)
 	if err != nil {
 		t.Fatal(err)

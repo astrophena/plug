@@ -16,6 +16,61 @@ import (
 	"go.astrophena.name/plug"
 )
 
+func BenchmarkMaterialize(b *testing.B) {
+	batch := &planBatch{done: true, steps: []*planStep{{result: integer(1)}}}
+	for name, leaf := range map[string]value{
+		"concrete": integer(1),
+		"promised": {data: &promise{batch: batch}},
+	} {
+		b.Run(name, func(b *testing.B) {
+			v := leaf
+			for range 32 {
+				v = value{data: []value{integer(0), v}}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := materializeValue(v); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestMaterializeSharedValues(t *testing.T) {
+	batch := &planBatch{done: true, steps: []*planStep{{result: integer(1)}}}
+	p := &promise{batch: batch}
+	shared := &record{fields: []field{{name: "id", value: integer(2)}}}
+	ids := []value{{data: p}}
+	r := &record{fields: []field{
+		{name: "user", value: value{data: shared}},
+		{name: "ids", value: value{data: ids}},
+	}}
+	m := &mapValue{entries: []mapEntry{{key: integer(0), val: value{data: r}}}}
+	got, err := materializeValue(value{data: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := got.data.(*mapValue).entries[0].val.data.(*record).fields
+	if out[0].value.data != shared || !equal(out[1].value.data.([]value)[0], integer(1)) {
+		t.Fatalf("unexpected result %v", out)
+	}
+	if m.entries[0].val.data != r || r.fields[1].value.data.([]value)[0].data != p || ids[0].data != p {
+		t.Fatal("materialization modified the input")
+	}
+}
+
+func TestMaterializeDuplicateKeys(t *testing.T) {
+	batch := &planBatch{done: true, steps: []*planStep{{result: integer(1)}}}
+	p := value{data: &promise{batch: batch}}
+	for _, keys := range [][2]value{{p, integer(1)}, {integer(1), p}} {
+		m := &mapValue{entries: []mapEntry{{key: keys[0]}, {key: keys[1]}}}
+		if _, err := materializeValue(value{data: m}); err == nil || err.Error() != "duplicate map key 1" {
+			t.Fatalf("materializeValue() error = %v, want duplicate map key 1", err)
+		}
+	}
+}
+
 func TestPurlLazyBindingPipelining(t *testing.T) {
 	cases := map[string]struct {
 		source    string

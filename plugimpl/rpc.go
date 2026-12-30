@@ -95,21 +95,28 @@ func (r RawRPC[Request]) Validate(schema *Schema) error {
 
 // ValidateMethod checks method ownership and response kind.
 func ValidateMethod(owner, connection *Schema, id uint32, raw bool) error {
+	_, err := ResolveMethod(owner, connection, id, raw)
+	return err
+}
+
+// ResolveMethod checks ownership and response kind and returns a pointer
+// to the method in the connection's schema.
+func ResolveMethod(owner, connection *Schema, id uint32, raw bool) (*Method, error) {
 	if owner == nil || connection == nil {
-		return fmt.Errorf("plug: method or connection schema is nil")
+		return nil, fmt.Errorf("plug: method or connection schema is nil")
 	}
 	if owner.Family != connection.Family {
-		return fmt.Errorf("plug: method 0x%08x belongs to a different schema family", id)
+		return nil, fmt.Errorf("plug: method 0x%08x belongs to a different schema family", id)
 	}
-	info, ok := LookupMethod(connection, id)
-	if !ok {
-		return fmt.Errorf("plug: method 0x%08x is absent from schema", id)
+	info := findMethod(connection, id)
+	if info == nil {
+		return nil, fmt.Errorf("plug: method 0x%08x is absent from schema", id)
 	}
-	if raw == MethodIsRaw(info) {
-		return nil
+	if raw == MethodIsRaw(*info) {
+		return info, nil
 	}
 	if raw {
-		return fmt.Errorf("plug: method %s is not raw", info.Name)
+		return nil, fmt.Errorf("plug: method %s is not raw", info.Name)
 	}
-	return fmt.Errorf("plug: method %s is raw", info.Name)
+	return nil, fmt.Errorf("plug: method %s is raw", info.Name)
 }

@@ -33,6 +33,22 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+func BenchmarkParseGenerics(b *testing.B) {
+	src := []byte(`
+package directory
+dict entries: map<K, V> = Dict<K, V>
+group members: list<Dict<B, A>> = Group<A, B>
+page items: list<T> cursor: string? = Page<T>
+directory.listGroups -> Page<Group<bytes, string>>
+`)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Parse("directory.plug", src); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func FuzzParse(f *testing.F) {
 	f.Add([]byte("package x\nx.ping -> void\n"))
 	f.Add([]byte("package x; item text: string? = Item; x.get -> Item;"))

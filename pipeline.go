@@ -10,7 +10,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
+	"go.astrophena.name/plug/internal/wire"
 	"go.astrophena.name/plug/plugimpl"
 )
 
@@ -383,7 +383,7 @@ func (s *Server) handlePipelineFrame(
 		}
 		stepIDs[i] = step.requestID
 		if entry, ok := s.handlers[step.methodID]; ok && entry.reg.Raw {
-			return s.rejectFrame(connCtx, f, fr.requestID, entry.info, principal, "raw method cannot be called in a pipeline")
+			return s.rejectFrame(connCtx, f, fr.requestID, *entry.info, principal, "raw method cannot be called in a pipeline")
 		}
 	}
 
@@ -762,8 +762,8 @@ func encodePipelineOp(buf []byte, stepIdx int, op PipelineOp, lengthDepth int, m
 }
 
 func decodePipelinePayload(payload []byte, maxSteps, maxOps uint32) ([]pipelineStepSpec, error) {
-	r := wireCursor{data: payload}
-	stepCount, err := r.uvarint()
+	r := wire.NewCursor(payload, 0)
+	stepCount, err := r.Uvarint()
 	if err != nil {
 		return nil, fmt.Errorf("decode pipeline step count: %w", err)
 	}
@@ -783,14 +783,14 @@ func decodePipelinePayload(payload []byte, maxSteps, maxOps uint32) ([]pipelineS
 		}
 		steps[i] = step
 	}
-	if r.remaining() != 0 {
-		return nil, fmt.Errorf("pipeline payload has %d trailing bytes", r.remaining())
+	if r.Remaining() != 0 {
+		return nil, fmt.Errorf("pipeline payload has %d trailing bytes", r.Remaining())
 	}
 	return steps, nil
 }
 
-func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]bool, maxOps uint32, remainingOps *uint64) (pipelineStepSpec, error) {
-	reqID, err := r.uvarint()
+func decodePipelineStep(r *wire.Cursor, idx int, seenIDs map[uint64]bool, maxOps uint32, remainingOps *uint64) (pipelineStepSpec, error) {
+	reqID, err := r.Uvarint()
 	if err != nil {
 		return pipelineStepSpec{}, fmt.Errorf("decode step %d request ID: %w", idx, err)
 	}
@@ -802,13 +802,12 @@ func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]bool, maxOps 
 	}
 	seenIDs[reqID] = true
 
-	methodBytes, err := r.take(4)
+	methodID, err := r.ID()
 	if err != nil {
 		return pipelineStepSpec{}, fmt.Errorf("decode step %d method ID: %w", idx, err)
 	}
-	methodID := binary.LittleEndian.Uint32(methodBytes)
 
-	flagByte, err := r.readByte()
+	flagByte, err := r.ReadByte()
 	if err != nil {
 		return pipelineStepSpec{}, fmt.Errorf("decode step %d flags: %w", idx, err)
 	}
@@ -816,14 +815,14 @@ func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]bool, maxOps 
 		return pipelineStepSpec{}, fmt.Errorf("step %d has unknown flags 0x%02x", idx, flagByte)
 	}
 
-	opCount, err := r.uvarint()
+	opCount, err := r.Uvarint()
 	if err != nil {
 		return pipelineStepSpec{}, fmt.Errorf("decode step %d op count: %w", idx, err)
 	}
 	if opCount > *remainingOps {
 		return pipelineStepSpec{}, fmt.Errorf("pipeline op count exceeds maximum %d", maxOps)
 	}
-	if opCount > uint64(r.remaining()) {
+	if opCount > uint64(r.Remaining()) {
 		return pipelineStepSpec{}, fmt.Errorf("step %d op count %d exceeds remaining payload", idx, opCount)
 	}
 	*remainingOps -= opCount
@@ -859,18 +858,18 @@ func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]bool, maxOps 
 	}, nil
 }
 
-func decodePipelineOp(r *wireCursor, stepIdx, opIdx, lengthDepth int) (PipelineOp, int, error) {
-	kindByte, err := r.readByte()
+func decodePipelineOp(r *wire.Cursor, stepIdx, opIdx, lengthDepth int) (PipelineOp, int, error) {
+	kindByte, err := r.ReadByte()
 	if err != nil {
 		return PipelineOp{}, 0, fmt.Errorf("decode step %d op %d: %w", stepIdx, opIdx, err)
 	}
 	switch pipelineOpKind(kindByte) {
 	case opLiteral:
-		n, err := r.u32()
+		n, err := r.U32()
 		if err != nil {
 			return PipelineOp{}, 0, fmt.Errorf("decode step %d literal length: %w", stepIdx, err)
 		}
-		lit, err := r.take(int(n))
+		lit, err := r.Take(int(n))
 		if err != nil {
 			return PipelineOp{}, 0, fmt.Errorf("decode step %d literal bytes: %w", stepIdx, err)
 		}
@@ -894,15 +893,15 @@ func decodePipelineOp(r *wireCursor, stepIdx, opIdx, lengthDepth int) (PipelineO
 	}
 }
 
-func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
-	srcStep, err := r.uvarint()
+func decodeSpliceOp(r *wire.Cursor, stepIdx int) (PipelineOp, error) {
+	srcStep, err := r.Uvarint()
 	if err != nil {
 		return PipelineOp{}, fmt.Errorf("decode step %d splice source: %w", stepIdx, err)
 	}
 	if srcStep >= uint64(stepIdx) {
 		return PipelineOp{}, fmt.Errorf("step %d splice references invalid step %d", stepIdx, srcStep)
 	}
-	pathLen, err := r.uvarint()
+	pathLen, err := r.Uvarint()
 	if err != nil {
 		return PipelineOp{}, fmt.Errorf("decode step %d path length: %w", stepIdx, err)
 	}
@@ -910,11 +909,11 @@ func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
 		return PipelineOp{}, fmt.Errorf("step %d path depth %d exceeds maximum %d", stepIdx, pathLen, maxPipelinePathDepth)
 	}
 	readBytes := func(field string) ([]byte, error) {
-		n, err := r.u32()
+		n, err := r.U32()
 		if err != nil {
 			return nil, fmt.Errorf("decode step %d %s length: %w", stepIdx, field, err)
 		}
-		data, err := r.take(int(n))
+		data, err := r.Take(int(n))
 		if err != nil {
 			return nil, fmt.Errorf("decode step %d %s: %w", stepIdx, field, err)
 		}
@@ -926,7 +925,7 @@ func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
 		path = make([]PathSegment, int(pathLen))
 	}
 	for k := range path {
-		segByte, err := r.readByte()
+		segByte, err := r.ReadByte()
 		if err != nil {
 			return PipelineOp{}, fmt.Errorf("decode step %d path segment %d: %w", stepIdx, k, err)
 		}
@@ -941,7 +940,7 @@ func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
 			}
 			path[k] = FieldPath(string(name))
 		case pathIndex:
-			idx, err := r.u32()
+			idx, err := r.U32()
 			if err != nil {
 				return PipelineOp{}, fmt.Errorf("decode step %d index: %w", stepIdx, err)
 			}
@@ -1186,11 +1185,7 @@ func extractWireValue(schema *Schema, typ TypeExpr, data []byte, path []PathSegm
 			curType.Optional = false
 		}
 
-		r := wireCursor{
-			data:         cur,
-			elementsLeft: limits.MaxListElements,
-		}
-
+		r := wire.NewCursor(cur, limits.MaxListElements)
 		var err error
 		switch seg.kind {
 		case pathField:
@@ -1210,7 +1205,7 @@ func extractWireValue(schema *Schema, typ TypeExpr, data []byte, path []PathSegm
 	return cur, curType, nil
 }
 
-func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name string) ([]byte, TypeExpr, error) {
+func extractWireField(schema *Schema, r *wire.Cursor, curType TypeExpr, name string) ([]byte, TypeExpr, error) {
 	if curType.Kind != TypeExprNamed {
 		return nil, TypeExpr{}, fmt.Errorf("%s has no field %q", curType, name)
 	}
@@ -1221,11 +1216,10 @@ func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name stri
 
 	var ctor Constructor
 	if t.Kind == TypeSum {
-		idBytes, err := r.take(4)
+		ctorID, err := r.ID()
 		if err != nil {
 			return nil, TypeExpr{}, fmt.Errorf("decode %s constructor: %w", curType, err)
 		}
-		ctorID := binary.LittleEndian.Uint32(idBytes)
 		idx := slices.IndexFunc(t.Constructors, func(c Constructor) bool { return c.ID == ctorID })
 		if idx < 0 {
 			return nil, TypeExpr{}, fmt.Errorf("unknown %s constructor 0x%08x", curType, ctorID)
@@ -1235,14 +1229,13 @@ func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name stri
 		ctor = t.Constructors[0]
 	}
 
-	bodyLen, err := r.u32()
+	bodyLen, err := r.U32()
 	if err != nil {
 		return nil, TypeExpr{}, fmt.Errorf("decode %s body length: %w", curType, err)
 	}
-	if uint64(bodyLen) > uint64(r.remaining()) {
-		return nil, TypeExpr{}, fmt.Errorf("decode %s body: %w", curType, io.ErrUnexpectedEOF)
+	if err := r.Bound(bodyLen); err != nil {
+		return nil, TypeExpr{}, fmt.Errorf("decode %s body: %w", curType, err)
 	}
-	r.data = r.data[:r.offset+int(bodyLen)]
 
 	fields := plugimpl.SubstituteFields(ctor.Fields, plugimpl.TypeParamEnv(t, curType.TypeArgs))
 	targetIdx := slices.IndexFunc(fields, func(f Field) bool { return f.Name == name })
@@ -1252,35 +1245,34 @@ func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name stri
 
 	targetField := fields[targetIdx]
 	for _, f := range fields[:targetIdx] {
-		if f.Type.Optional && r.remaining() == 0 {
+		if f.Type.Optional && r.Remaining() == 0 {
 			return []byte{0}, targetField.Type, nil
 		}
 		if err := skipWireValue(schema, r, f.Type, 0); err != nil {
 			return nil, TypeExpr{}, fmt.Errorf("skip %s.%s: %w", curType, f.Name, err)
 		}
 	}
-	if targetField.Type.Optional && r.remaining() == 0 {
+	if targetField.Type.Optional && r.Remaining() == 0 {
 		return []byte{0}, targetField.Type, nil
 	}
-	start := r.offset
+	start := r.Offset
 	if err := skipWireValue(schema, r, targetField.Type, 0); err != nil {
 		return nil, TypeExpr{}, fmt.Errorf("extract %s.%s: %w", curType, targetField.Name, err)
 	}
-	return r.data[start:r.offset], targetField.Type, nil
+	return r.Data[start:r.Offset], targetField.Type, nil
 }
 
-func extractWireIndex(schema *Schema, r *wireCursor, curType TypeExpr, index uint32) ([]byte, TypeExpr, error) {
+func extractWireIndex(schema *Schema, r *wire.Cursor, curType TypeExpr, index uint32) ([]byte, TypeExpr, error) {
 	if curType.Kind != TypeExprList || curType.Element == nil {
 		return nil, TypeExpr{}, fmt.Errorf("cannot index %s", curType)
 	}
-	count, err := r.u32()
+	count, err := r.U32()
 	if err != nil {
 		return nil, TypeExpr{}, fmt.Errorf("decode list length: %w", err)
 	}
-	if count > r.elementsLeft {
-		return nil, TypeExpr{}, fmt.Errorf("list has %d elements; maximum is %d", count, r.elementsLeft)
+	if !r.ConsumeElements(count) {
+		return nil, TypeExpr{}, fmt.Errorf("list has %d elements; maximum is %d", count, r.ElementsLeft)
 	}
-	r.elementsLeft -= count
 	if index >= count {
 		return nil, TypeExpr{}, errors.New("list index out of range")
 	}
@@ -1290,59 +1282,50 @@ func extractWireIndex(schema *Schema, r *wireCursor, curType TypeExpr, index uin
 			return nil, TypeExpr{}, fmt.Errorf("skip list element: %w", err)
 		}
 	}
-	start := r.offset
+	start := r.Offset
 	if err := skipWireValue(schema, r, elemType, 0); err != nil {
 		return nil, TypeExpr{}, fmt.Errorf("extract list element: %w", err)
 	}
-	return r.data[start:r.offset], elemType, nil
+	return r.Data[start:r.Offset], elemType, nil
 }
 
-func extractWireMapKey(schema *Schema, r *wireCursor, curType TypeExpr, key []byte) ([]byte, TypeExpr, error) {
+func extractWireMapKey(schema *Schema, r *wire.Cursor, curType TypeExpr, key []byte) ([]byte, TypeExpr, error) {
 	if curType.Kind != TypeExprMap || curType.Key == nil || curType.Value == nil {
 		return nil, TypeExpr{}, fmt.Errorf("cannot index %s", curType)
 	}
-	count, err := r.u32()
+	count, err := r.U32()
 	if err != nil {
 		return nil, TypeExpr{}, fmt.Errorf("decode map length: %w", err)
 	}
-	if count > r.elementsLeft {
-		return nil, TypeExpr{}, fmt.Errorf("map has %d entries; maximum is %d", count, r.elementsLeft)
+	if !r.ConsumeElements(count) {
+		return nil, TypeExpr{}, fmt.Errorf("map has %d entries; maximum is %d", count, r.ElementsLeft)
 	}
-	r.elementsLeft -= count
 	keyType, valType := *curType.Key, *curType.Value
 	for range count {
-		kStart := r.offset
+		kStart := r.Offset
 		if err := skipWireValue(schema, r, keyType, 0); err != nil {
 			return nil, TypeExpr{}, fmt.Errorf("decode map key: %w", err)
 		}
-		kBytes := r.data[kStart:r.offset]
-		vStart := r.offset
+		kBytes := r.Data[kStart:r.Offset]
+		vStart := r.Offset
 		if err := skipWireValue(schema, r, valType, 0); err != nil {
 			return nil, TypeExpr{}, fmt.Errorf("decode map value: %w", err)
 		}
 		if bytes.Equal(kBytes, key) {
-			return r.data[vStart:r.offset], valType, nil
+			return r.Data[vStart:r.Offset], valType, nil
 		}
 	}
 	return nil, TypeExpr{}, errors.New("map key not found")
 }
 
-func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error {
+func skipWireValue(schema *Schema, r *wire.Cursor, typ TypeExpr, depth int) error {
 	if depth > maxPipelineNestingDepth {
 		return errors.New("value is too deeply nested")
 	}
 	if typ.Optional {
-		b, err := r.readByte()
-		if err != nil {
+		present, err := r.Bool()
+		if err != nil || !present {
 			return err
-		}
-		switch b {
-		case 0:
-			return nil
-		case 1:
-			typ.Optional = false
-		default:
-			return fmt.Errorf("invalid boolean tag %d", b)
 		}
 	}
 	switch typ.Kind {
@@ -1351,30 +1334,25 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 		case "void":
 			return nil
 		case "bool":
-			b, err := r.readByte()
-			if err != nil {
-				return err
-			}
-			if b != 0 && b != 1 {
-				return fmt.Errorf("invalid boolean tag %d", b)
-			}
-			return nil
+			_, err := r.Bool()
+			return err
 		case "i32", "i64":
-			_, err := r.varint()
+			_, err := r.Varint()
 			return err
 		case "u32", "u64":
-			_, err := r.uvarint()
+			_, err := r.Uvarint()
 			return err
 		case "f64":
-			_, err := r.take(8)
+			_, err := r.F64()
 			return err
 		case "string", "bytes":
-			return r.skipBytes()
+			_, err := r.Bytes()
+			return err
 		case "time":
-			if _, err := r.varint(); err != nil {
+			if _, err := r.Varint(); err != nil {
 				return err
 			}
-			_, err := r.u32()
+			_, err := r.U32()
 			return err
 		default:
 			return fmt.Errorf("unknown primitive %q", typ.Name)
@@ -1383,14 +1361,13 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 		if typ.Element == nil {
 			return errors.New("list has no element type")
 		}
-		n, err := r.u32()
+		n, err := r.U32()
 		if err != nil {
 			return err
 		}
-		if n > r.elementsLeft {
+		if !r.ConsumeElements(n) {
 			return errors.New("total list elements exceed limit")
 		}
-		r.elementsLeft -= n
 		for range n {
 			if err := skipWireValue(schema, r, *typ.Element, depth+1); err != nil {
 				return err
@@ -1401,14 +1378,13 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 		if typ.Key == nil || typ.Value == nil {
 			return errors.New("map has no key or value type")
 		}
-		n, err := r.u32()
+		n, err := r.U32()
 		if err != nil {
 			return err
 		}
-		if n > r.elementsLeft {
+		if !r.ConsumeElements(n) {
 			return errors.New("total map entries exceed limit")
 		}
-		r.elementsLeft -= n
 		for range n {
 			if err := skipWireValue(schema, r, *typ.Key, depth+1); err != nil {
 				return err
@@ -1428,85 +1404,16 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 			return skipWireValue(schema, r, plugimpl.PrimitiveType(t.Underlying), depth+1)
 		case TypeRecord, TypeSum:
 			if t.Kind == TypeSum {
-				if _, err := r.take(4); err != nil {
+				if _, err := r.ID(); err != nil {
 					return err
 				}
 			}
-			return r.skipBytes()
+			_, err := r.Bytes()
+			return err
 		default:
 			return fmt.Errorf("unsupported schema type kind %v", t.Kind)
 		}
 	default:
 		return fmt.Errorf("unsupported type expression kind %v", typ.Kind)
 	}
-}
-
-type wireCursor struct {
-	data         []byte
-	offset       int
-	elementsLeft uint32
-}
-
-func (c *wireCursor) remaining() int { return len(c.data) - c.offset }
-
-func (c *wireCursor) readByte() (byte, error) {
-	if c.remaining() == 0 {
-		return 0, io.ErrUnexpectedEOF
-	}
-	b := c.data[c.offset]
-	c.offset++
-	return b, nil
-}
-
-func (c *wireCursor) take(n int) ([]byte, error) {
-	if n < 0 || n > c.remaining() {
-		return nil, io.ErrUnexpectedEOF
-	}
-	v := c.data[c.offset : c.offset+n]
-	c.offset += n
-	return v, nil
-}
-
-func (c *wireCursor) skipBytes() error {
-	n, err := c.u32()
-	if err != nil {
-		return err
-	}
-	_, err = c.take(int(n))
-	return err
-}
-
-func (c *wireCursor) uvarint() (uint64, error) {
-	v, n := binary.Uvarint(c.data[c.offset:])
-	if n == 0 {
-		return 0, io.ErrUnexpectedEOF
-	}
-	if n < 0 {
-		return 0, errors.New("unsigned varint overflows 64 bits")
-	}
-	c.offset += n
-	return v, nil
-}
-
-func (c *wireCursor) varint() (int64, error) {
-	v, n := binary.Varint(c.data[c.offset:])
-	if n == 0 {
-		return 0, io.ErrUnexpectedEOF
-	}
-	if n < 0 {
-		return 0, errors.New("signed varint overflows 64 bits")
-	}
-	c.offset += n
-	return v, nil
-}
-
-func (c *wireCursor) u32() (uint32, error) {
-	v, err := c.uvarint()
-	if err != nil {
-		return 0, err
-	}
-	if v > math.MaxUint32 {
-		return 0, fmt.Errorf("unsigned integer %d overflows u32", v)
-	}
-	return uint32(v), nil
 }

@@ -159,7 +159,7 @@ func (s *Server) serveRawCall(
 	r *bufio.Reader,
 	f *framer,
 	req frame,
-	entry handlerEntry,
+	entry *handlerEntry,
 ) error {
 	callCtx, cancel, err := s.trackConnectionCall(ctx)
 	if err != nil {
@@ -173,7 +173,7 @@ func (s *Server) serveRawCall(
 		accept: func() error {
 			err := f.writeResponse(req.requestID, nil)
 			if err != nil {
-				s.reportWriteError(callCtx, entry.info, err)
+				s.reportWriteError(callCtx, *entry.info, err)
 			}
 			return err
 		},
@@ -190,13 +190,13 @@ func (s *Server) serveRawCall(
 	stats, err := f.writeResult(req.requestID, result.kind, result.code, result.payload)
 	result.observe(s, stats)
 	if err != nil {
-		s.reportWriteError(callCtx, entry.info, err)
+		s.reportWriteError(callCtx, *entry.info, err)
 	}
 	return err
 }
 
-func (s *Server) invokeRaw(ctx context.Context, entry handlerEntry, payload []byte, stream *RawStream) callResult {
-	call, request, result, ok := s.beginCall(ctx, entry.info, entry.reg.Decode, payload)
+func (s *Server) invokeRaw(ctx context.Context, entry *handlerEntry, payload []byte, stream *RawStream) callResult {
+	call, request, result, ok := s.beginCall(ctx, entry, payload)
 	if !ok {
 		return result
 	}

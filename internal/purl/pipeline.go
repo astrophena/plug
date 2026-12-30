@@ -159,7 +159,8 @@ func (s *session) resolve(ctx context.Context, v value) (value, error) {
 			return value{}, err
 		}
 	}
-	return materializeValue(v)
+	out, _, err := materialize(v)
+	return out, err
 }
 
 func (s *session) resolveAll(ctx context.Context, vs []value) ([]value, error) {
@@ -171,19 +172,28 @@ func (s *session) resolveAll(ctx context.Context, vs []value) ([]value, error) {
 			return nil, err
 		}
 	}
-	return materializeValues(vs)
+	out, _, err := materializeValues(vs)
+	return out, err
 }
 
-func materializeValues(vs []value) ([]value, error) {
-	out := make([]value, len(vs))
+func materializeValues(vs []value) ([]value, bool, error) {
+	var out []value
 	for i, v := range vs {
-		m, err := materializeValue(v)
+		m, changed, err := materialize(v)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		out[i] = m
+		if changed {
+			if out == nil {
+				out = slices.Clone(vs)
+			}
+			out[i] = m
+		}
 	}
-	return out, nil
+	if out == nil {
+		return vs, false, nil
+	}
+	return out, true, nil
 }
 
 // finish requests only the results needed by the statement or a binding.
@@ -306,84 +316,109 @@ func materializeValue(v value) (value, error) {
 	if !containsPromise(v) {
 		return v, nil
 	}
+	out, _, err := materialize(v)
+	return out, err
+}
+
+// materialize reports whether it replaced a promise or deferred expression.
+// Values are immutable, so only containers on a changed path need a copy.
+func materialize(v value) (value, bool, error) {
 	switch x := v.data.(type) {
 	case *promise:
 		if !x.batch.done {
-			return value{}, errors.New("internal: unresolved promise")
+			return value{}, false, errors.New("internal: unresolved promise")
 		}
 		if x.batch.flushErr != nil {
-			return value{}, x.batch.flushErr
+			return value{}, false, x.batch.flushErr
 		}
 		out := x.batch.steps[x.step]
 		if out.err != nil {
-			return value{}, out.err
+			return value{}, false, out.err
 		}
-		return applyPath(out.result, x.path)
+		res, err := applyPath(out.result, x.path)
+		return res, true, err
 	case *deferredUnary:
-		val, err := materializeValue(x.x)
+		val, _, err := materialize(x.x)
 		if err != nil {
-			return value{}, err
+			return value{}, false, err
 		}
 		res, err := applyUnary(x.op, val)
 		if err != nil {
-			return value{}, wrapStepPos(x.pos, err)
+			return value{}, false, wrapStepPos(x.pos, err)
 		}
-		return res, nil
+		return res, true, nil
 	case *deferredBinary:
-		left, err := materializeValue(x.x)
+		left, _, err := materialize(x.x)
 		if err != nil {
-			return value{}, err
+			return value{}, false, err
 		}
-		right, err := materializeValue(x.y)
+		right, _, err := materialize(x.y)
 		if err != nil {
-			return value{}, err
+			return value{}, false, err
 		}
 		res, err := binary(x.op, left, right)
 		if err != nil {
-			return value{}, wrapStepPos(x.pos, err)
+			return value{}, false, wrapStepPos(x.pos, err)
 		}
-		return res, nil
+		return res, true, nil
 	case []value:
-		out, err := materializeValues(x)
+		out, changed, err := materializeValues(x)
 		if err != nil {
-			return value{}, err
+			return value{}, false, err
 		}
-		return value{data: out, typ: v.typ}, nil
+		if changed {
+			return value{data: out, typ: v.typ}, true, nil
+		}
 	case *record:
-		out := &record{
-			ctor:   x.ctor,
-			fields: make([]field, len(x.fields)),
-		}
+		var fields []field
 		for i, f := range x.fields {
-			m, err := materializeValue(f.value)
+			m, changed, err := materialize(f.value)
 			if err != nil {
-				return value{}, err
+				return value{}, false, err
 			}
-			out.fields[i] = field{name: f.name, value: m}
+			if changed {
+				if fields == nil {
+					fields = slices.Clone(x.fields)
+				}
+				fields[i].value = m
+			}
 		}
-		return value{data: out, typ: v.typ}, nil
+		if fields != nil {
+			return value{data: &record{ctor: x.ctor, fields: fields}, typ: v.typ}, true, nil
+		}
 	case *mapValue:
-		out := &mapValue{
-			entries: make([]mapEntry, 0, len(x.entries)),
-		}
-		for _, e := range x.entries {
-			k, err := materializeValue(e.key)
+		entries := x.entries
+		var copied, keysChanged bool
+		for i, e := range x.entries {
+			k, keyChanged, err := materialize(e.key)
 			if err != nil {
-				return value{}, err
+				return value{}, false, err
 			}
-			if _, dup := out.lookup(k); dup {
-				return value{}, fmt.Errorf("duplicate map key %s", format(k, 0))
+			// A resolved key may also collide with a later concrete key.
+			keysChanged = keysChanged || keyChanged
+			if keysChanged {
+				prev := mapValue{entries: entries[:i]}
+				if _, dup := prev.lookup(k); dup {
+					return value{}, false, fmt.Errorf("duplicate map key %s", format(k, 0))
+				}
 			}
-			val, err := materializeValue(e.val)
+			val, valChanged, err := materialize(e.val)
 			if err != nil {
-				return value{}, err
+				return value{}, false, err
 			}
-			out.entries = append(out.entries, mapEntry{key: k, val: val})
+			if keyChanged || valChanged {
+				if !copied {
+					entries = slices.Clone(x.entries)
+					copied = true
+				}
+				entries[i] = mapEntry{key: k, val: val}
+			}
 		}
-		return value{data: out, typ: v.typ}, nil
-	default:
-		return v, nil
+		if copied {
+			return value{data: &mapValue{entries: entries}, typ: v.typ}, true, nil
+		}
 	}
+	return v, false, nil
 }
 
 func applyPath(v value, path []pathOp) (value, error) {

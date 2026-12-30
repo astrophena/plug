@@ -30,6 +30,21 @@ func evaluate(t *testing.T, s *session, source string) (value, error) {
 	return v, nil
 }
 
+func BenchmarkEvaluate(b *testing.B) {
+	s := newSession(nil, &greeter.Schema)
+	stmts, err := parse(`[1, 2, 3, 4, 5] | map(n => {id: n, size: n * 2}) | filter(r => r.size > 4)`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := s.eval(ctx, s.env, stmts[0].x); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestExpressions(t *testing.T) {
 	cases := map[string]struct {
 		source, want string

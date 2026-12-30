@@ -330,7 +330,7 @@ type pipeHandlers struct {
 	echoU32  func(context.Context, uint32) (uint32, error)
 }
 
-func newPipelineTestServer(t *testing.T, opts ServerOptions, h pipeHandlers) (*Server, pipeRPCs) {
+func newPipelineTestServer(t testing.TB, opts ServerOptions, h pipeHandlers) (*Server, pipeRPCs) {
 	t.Helper()
 	sch := pipelineTestSchema()
 	rpcs := pipeRPCs{
@@ -421,6 +421,28 @@ type countingConn struct {
 func (c *countingConn) Write(p []byte) (int, error) {
 	c.writes.Add(1)
 	return c.Conn.Write(p)
+}
+
+func BenchmarkPipelineRoundTrip(b *testing.B) {
+	s, rpcs := newPipelineTestServer(b, ServerOptions{}, pipeHandlers{})
+	c := connect(b, s, ClientOptions{Pipelines: true})
+	path := []PathSegment{IndexPath(0), FieldPath("id")}
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		p := c.Pipeline()
+		users := p.Call(rpcs.listUsers, 2)
+		users.SuppressResponse()
+		user := p.CallOps(rpcs.getUser, []PipelineOp{
+			SpliceOp(users.Step(), path, plugimpl.NamedType("UserID")),
+		})
+		if err := p.Do(ctx); err != nil {
+			b.Fatal(err)
+		}
+		if got, err := user.Value(); err != nil || got.ID != 1 {
+			b.Fatalf("getUser = (%+v, %v)", got, err)
+		}
+	}
 }
 
 func TestPipelineDiamondParallel(t *testing.T) {
@@ -1233,7 +1255,11 @@ func FuzzDecodePipelinePayload(f *testing.F) {
 
 func TestExtractWireValueBounds(t *testing.T) {
 	sch := pipelineTestSchema()
-	_, _, err := extractWireValue(sch, plugimpl.NamedType("User"), []byte{50, 1, 2}, []PathSegment{FieldPath("name")}, Limits{MaxListElements: 10})
+	_, _, err := extractWireValue(sch, plugimpl.ListType(plugimpl.PrimitiveType("bool")), []byte{2, 3, 1}, []PathSegment{IndexPath(1)}, Limits{MaxListElements: 2})
+	if err == nil || !strings.Contains(err.Error(), "invalid boolean tag 3") {
+		t.Fatalf("skipped invalid list element, error = %v", err)
+	}
+	_, _, err = extractWireValue(sch, plugimpl.NamedType("User"), []byte{50, 1, 2}, []PathSegment{FieldPath("name")}, Limits{MaxListElements: 10})
 	if err == nil {
 		t.Fatal("expected error on truncated record")
 	}
