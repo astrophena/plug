@@ -11,8 +11,8 @@
 //
 // A Client supports concurrent calls over a shared connection.
 // Call contexts control cancellation.
-// For JSON routes, see [go.astrophena.name/plug/plughttp];
-// for native Plug over HTTP Upgrade and WebSocket, see [go.astrophena.name/plug/plugupgrade].
+// Use [go.astrophena.name/plug/plughttp] for JSON routes
+// and [go.astrophena.name/plug/plugupgrade] for native Plug over HTTP Upgrade or WebSocket.
 //
 // See [Using Plug] for a complete Go service
 // and [the protocol specification] for the wire format.

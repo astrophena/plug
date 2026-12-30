@@ -176,9 +176,15 @@ func TestValidation(t *testing.T) {
 			`dict entries: map<K, V> = Dict<K, V>; x.get -> Dict<bytes, string>`,
 			"must be a valid map key",
 		},
+		"parameterized map key": {
+			`dict entries: map<K<string>, string> = Dict<K>`,
+			`map key type "K<string>"`,
+		},
 		"generic transitive map key constraint": {
-			`inner entries: map<K, V> = Inner<K, V>; outer data: Inner<K, V> = Outer<K, V>; x.get -> Outer<f64, string>`,
-			"must be a valid map key",
+			`inner entries: map<K, V> = Inner<K, V>
+			 outer data: list<Inner<B, A>> = Outer<A, B>
+			 x.get -> Outer<string, f64>`,
+			`type argument "f64" for Outer must be a valid map key`,
 		},
 		"recursive via generic": {
 			`box value: T = Box<T>; node next: Box<Node> = Node`,

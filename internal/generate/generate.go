@@ -16,6 +16,7 @@ import (
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/internal/doc"
 	"go.astrophena.name/plug/internal/names"
+	"go.astrophena.name/plug/internal/schema"
 )
 
 type schemaIndex struct {
@@ -76,72 +77,8 @@ func newSchemaIndex(s plug.Schema, httpOnly bool) schemaIndex {
 	if !httpOnly {
 		idx.methods = s.Methods
 	}
-	idx.mapKeyParams = computeMapKeyParams(idx.types)
+	idx.mapKeyParams = schema.MapKeyParams(idx.types)
 	return idx
-}
-
-func computeMapKeyParams(types map[string]plug.Type) map[string]map[string]bool {
-	needs := make(map[string]map[string]bool)
-	for name, typ := range types {
-		if len(typ.TypeParams) > 0 {
-			needs[name] = make(map[string]bool)
-		}
-	}
-	if len(needs) == 0 {
-		return nil
-	}
-
-	var mark func(owner string, expr plug.TypeExpr) bool
-	mark = func(owner string, expr plug.TypeExpr) bool {
-		changed := false
-		switch expr.Kind {
-		case plug.TypeExprList:
-			if expr.Element != nil {
-				return mark(owner, *expr.Element)
-			}
-		case plug.TypeExprMap:
-			if expr.Key != nil && expr.Key.Kind == plug.TypeExprTypeParam {
-				if !needs[owner][expr.Key.Name] {
-					needs[owner][expr.Key.Name] = true
-					changed = true
-				}
-			}
-			if expr.Value != nil && mark(owner, *expr.Value) {
-				changed = true
-			}
-		case plug.TypeExprNamed:
-			target := types[expr.Name]
-			for i, arg := range expr.TypeArgs {
-				if i < len(target.TypeParams) && needs[expr.Name][target.TypeParams[i]] && arg.Kind == plug.TypeExprTypeParam {
-					if !needs[owner][arg.Name] {
-						needs[owner][arg.Name] = true
-						changed = true
-					}
-				}
-				if mark(owner, arg) {
-					changed = true
-				}
-			}
-		}
-		return changed
-	}
-
-	for {
-		changed := false
-		for name := range needs {
-			for _, c := range types[name].Constructors {
-				for _, f := range c.Fields {
-					if mark(name, f.Type) {
-						changed = true
-					}
-				}
-			}
-		}
-		if !changed {
-			break
-		}
-	}
-	return needs
 }
 
 func (idx *schemaIndex) isGeneric(name string) bool {
@@ -158,21 +95,21 @@ func (idx *schemaIndex) hasNonGenericSums() bool {
 	})
 }
 
-func (idx *schemaIndex) usesTime() bool {
-	var check func(plug.TypeExpr) bool
-	check = func(expr plug.TypeExpr) bool {
-		switch expr.Kind {
-		case plug.TypeExprPrimitive:
-			return expr.Name == "time"
-		case plug.TypeExprList:
-			return expr.Element != nil && check(*expr.Element)
-		case plug.TypeExprMap:
-			return (expr.Key != nil && check(*expr.Key)) || (expr.Value != nil && check(*expr.Value))
-		case plug.TypeExprNamed:
-			return slices.ContainsFunc(expr.TypeArgs, check)
-		}
-		return false
+func usesTime(expr plug.TypeExpr) bool {
+	switch expr.Kind {
+	case plug.TypeExprPrimitive:
+		return expr.Name == "time"
+	case plug.TypeExprList:
+		return usesTime(*expr.Element)
+	case plug.TypeExprMap:
+		return usesTime(*expr.Value) // Map keys cannot be timestamps.
+	case plug.TypeExprNamed:
+		return slices.ContainsFunc(expr.TypeArgs, usesTime)
 	}
+	return false
+}
+
+func (idx *schemaIndex) uses(check func(plug.TypeExpr) bool) bool {
 	for _, c := range idx.constructors {
 		for _, f := range c.Fields {
 			if check(f.Type) {
@@ -227,8 +164,7 @@ type httpMethod struct {
 func analyzeHTTPMethod(m plug.Method) httpMethod {
 	var (
 		binding   = m.HTTP[0]
-		params    = extractPathParams(binding.Path)
-		pathNames = make(map[string]bool, len(params))
+		params, _ = schema.PathParameters(binding.Path) // Already validated.
 		fields    = make(map[string]plug.Field, len(m.Fields))
 		result    = httpMethod{
 			method:  m,
@@ -240,15 +176,15 @@ func analyzeHTTPMethod(m plug.Method) httpMethod {
 	}
 
 	for _, param := range params {
-		pathNames[param.name] = true
 		result.pathFields = append(result.pathFields, pathField{
-			field:    fields[param.name],
-			wildcard: param.wildcard,
+			field:    fields[param.Name],
+			wildcard: param.Wildcard,
 		})
+		delete(fields, param.Name)
 	}
 
 	for _, field := range m.Fields {
-		if pathNames[field.Name] {
+		if _, ok := fields[field.Name]; !ok {
 			continue
 		}
 		if binding.Verb == "GET" || binding.Verb == "DELETE" {
@@ -258,29 +194,6 @@ func analyzeHTTPMethod(m plug.Method) httpMethod {
 		}
 	}
 	return result
-}
-
-type pathParam struct {
-	name     string
-	wildcard bool
-}
-
-func extractPathParams(path string) []pathParam {
-	var params []pathParam
-	for {
-		_, rest, found := strings.Cut(path, "{")
-		if !found {
-			return params
-		}
-		raw, rest, _ := strings.Cut(rest, "}")
-		name, wildcard := strings.CutSuffix(raw, "...")
-		params = append(params, pathParam{name: name, wildcard: wildcard})
-		path = rest
-	}
-}
-
-func isRaw(ref plug.TypeExpr) bool {
-	return ref.Kind == plug.TypeExprPrimitive && ref.Name == "raw" && !ref.Optional && ref.Element == nil
 }
 
 func isVoid(ref plug.TypeExpr) bool {

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	gotoken "go/token"
 	"strings"
+
+	"go.astrophena.name/plug"
 )
 
 // Schema is a parsed and validated Plug schema.
@@ -77,8 +79,8 @@ type method struct {
 	name          string
 	documentation string
 	fields        []field // wire order
-	response      typeRef
-	errorType     *typeRef
+	response      plug.TypeExpr
+	errorType     *plug.TypeExpr
 	position      Position
 	id            uint32
 	public        bool
@@ -95,46 +97,8 @@ type httpBinding struct {
 type field struct {
 	name          string
 	documentation string
-	typ           typeRef
+	typ           plug.TypeExpr
 	position      Position
-}
-
-type typeRef struct {
-	name     string
-	element  *typeRef  // non-nil for lists
-	key      *typeRef  // non-nil for maps
-	value    *typeRef  // non-nil for maps
-	args     []typeRef // non-empty for parameterized types
-	optional bool
-}
-
-// String formats t in readable schema syntax.
-func (t typeRef) String() string { return t.format(", ") }
-
-// canonical formats t for wire identity text with no spaces.
-func (t typeRef) canonical() string { return t.format(",") }
-
-func (t typeRef) format(sep string) string {
-	var s string
-	switch {
-	case t.element != nil:
-		s = "list<" + t.element.format(sep) + ">"
-	case t.key != nil && t.value != nil:
-		s = "map<" + t.key.format(sep) + sep + t.value.format(sep) + ">"
-	default:
-		s = t.name
-		if len(t.args) > 0 {
-			parts := make([]string, len(t.args))
-			for i, arg := range t.args {
-				parts[i] = arg.format(sep)
-			}
-			s += "<" + strings.Join(parts, sep) + ">"
-		}
-	}
-	if t.optional {
-		s += "?"
-	}
-	return s
 }
 
 func formatTypeParams(params []string, sep string) string {
@@ -152,12 +116,8 @@ func isPrimitive(name string) bool {
 	return false
 }
 
-func (t typeRef) isPlainName() bool {
-	return t.element == nil && t.key == nil && len(t.args) == 0
-}
-
-func isRaw(ref typeRef) bool {
-	return ref.name == "raw" && ref.isPlainName() && !ref.optional
+func isRaw(ref plug.TypeExpr) bool {
+	return ref.Name == "raw" && len(ref.TypeArgs) == 0 && !ref.Optional
 }
 
 func validIdentifier(name string) bool {
@@ -193,5 +153,20 @@ func diagnostic(pos Position, format string, values ...any) error {
 	return &Error{
 		Position: pos,
 		Message:  fmt.Sprintf(format, values...),
+	}
+}
+
+func walkType(t *plug.TypeExpr, visit func(*plug.TypeExpr)) {
+	visit(t)
+	switch t.Kind {
+	case plug.TypeExprList:
+		walkType(t.Element, visit)
+	case plug.TypeExprMap:
+		walkType(t.Key, visit)
+		walkType(t.Value, visit)
+	case plug.TypeExprNamed:
+		for i := range t.TypeArgs {
+			walkType(&t.TypeArgs[i], visit)
+		}
 	}
 }

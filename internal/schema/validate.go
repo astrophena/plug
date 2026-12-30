@@ -12,10 +12,11 @@ import (
 	"slices"
 	"strings"
 
+	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/internal/names"
 )
 
-// validate checks schema semantics and generated Go-name safety.
+// validate checks declarations and assigns wire IDs after resolving imports.
 func validate(s *Schema) error {
 	if !validIdentifier(s.packageName) {
 		return diagnostic(s.position, "invalid package name %q", s.packageName)
@@ -35,11 +36,11 @@ func validate(s *Schema) error {
 		goNames["HTTPRoutes"] = s.position
 	}
 
-	types, newtypes, groups, typeParams, err := validateTypes(s, goNames, hasHTTP)
-	if err != nil {
+	var types typeTable
+	if err := types.validateTypes(s, goNames, hasHTTP); err != nil {
 		return err
 	}
-	if err := validateMethods(s, permissions, types, newtypes, groups, typeParams, goNames); err != nil {
+	if err := types.validateMethods(s, permissions, goNames); err != nil {
 		return err
 	}
 	if err := validateCategories(s); err != nil {
@@ -48,10 +49,13 @@ func validate(s *Schema) error {
 	if err := validateErrors(s); err != nil {
 		return err
 	}
-	if err := rejectRecursiveTypes(groups); err != nil {
+	if err := rejectRecursiveTypes(types.groups); err != nil {
 		return err
 	}
-	return validateMapKeyConstraints(s, groups, newtypes, typeParams)
+	if err := types.validateMapKeyConstraints(s); err != nil {
+		return err
+	}
+	return assignIDs(s)
 }
 
 func validatePermissions(s *Schema) (map[string]Position, error) {
@@ -67,63 +71,64 @@ func validatePermissions(s *Schema) (map[string]Position, error) {
 	return permissions, nil
 }
 
-func validateTypes(
-	s *Schema,
-	goNames map[string]Position,
-	hasHTTP bool,
-) (map[string]Position, map[string]newtype, map[string][]constructor, map[string][]string, error) {
-	var (
-		types        = make(map[string]Position)
-		newtypes     = make(map[string]newtype, len(s.newtypes))
-		constructors = make(map[string]Position, len(s.constructors))
-		groups       = make(map[string][]constructor)
-		typeParams   = make(map[string][]string)
-	)
+type typeTable struct {
+	names    map[string]Position
+	newtypes map[string]newtype
+	groups   map[string][]constructor
+	params   map[string][]string
+}
+
+func (t *typeTable) validateTypes(s *Schema, goNames map[string]Position, hasHTTP bool) error {
+	t.names = make(map[string]Position)
+	t.newtypes = make(map[string]newtype, len(s.newtypes))
+	t.groups = make(map[string][]constructor)
+	t.params = make(map[string][]string)
+	constructors := make(map[string]Position, len(s.constructors))
 
 	for _, value := range s.newtypes {
 		if err := checkName(value.name, value.position, "type"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if isPrimitive(value.name) {
-			return nil, nil, nil, nil, diagnostic(value.position, "newtype name %q is reserved for a primitive", value.name)
+			return diagnostic(value.position, "newtype name %q is reserved for a primitive", value.name)
 		}
 		if !isNewtypeBase(value.base) {
-			return nil, nil, nil, nil, diagnostic(value.position, "newtype %q must use a scalar primitive, not %q", value.name, value.base)
+			return diagnostic(value.position, "newtype %q must use a scalar primitive, not %q", value.name, value.base)
 		}
-		if err := addUnique(types, value.name, value.position, "type"); err != nil {
-			return nil, nil, nil, nil, err
+		if err := addUnique(t.names, value.name, value.position, "type"); err != nil {
+			return err
 		}
 		if err := addUnique(goNames, names.Go(value.name), value.position, "generated Go declaration"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
-		newtypes[value.name] = value
+		t.newtypes[value.name] = value
 	}
 
 	for _, c := range s.constructors {
 		if err := checkName(c.name, c.position, "constructor"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if err := checkName(c.result, c.position, "result type"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if isPrimitive(c.result) {
-			return nil, nil, nil, nil, diagnostic(c.position, "constructor result %q is a primitive", c.result)
+			return diagnostic(c.position, "constructor result %q is a primitive", c.result)
 		}
 		if err := validateTypeParams(c.typeParams, c.position); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if err := addUnique(constructors, c.name, c.position, "constructor"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if err := addUnique(goNames, "constructorID"+names.Go(c.name), c.position, "generated Go declaration"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if err := validateFields(c.fields); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
-		if existing, ok := groups[c.result]; ok {
+		if existing, ok := t.groups[c.result]; ok {
 			if !slices.Equal(existing[0].typeParams, c.typeParams) {
-				return nil, nil, nil, nil, diagnostic(
+				return diagnostic(
 					c.position,
 					"constructor %q declares type parameters %s for %s; expected %s",
 					c.name,
@@ -133,103 +138,96 @@ func validateTypes(
 				)
 			}
 		} else if len(c.typeParams) > 0 {
-			typeParams[c.result] = c.typeParams
+			t.params[c.result] = c.typeParams
 		}
-		groups[c.result] = append(groups[c.result], c)
+		t.groups[c.result] = append(t.groups[c.result], c)
 	}
 
-	for _, result := range slices.Sorted(maps.Keys(groups)) {
-		group := groups[result]
+	for _, result := range slices.Sorted(maps.Keys(t.groups)) {
+		group := t.groups[result]
 		pos := group[0].position
-		if err := addUnique(types, result, pos, "type"); err != nil {
-			return nil, nil, nil, nil, err
+		if err := addUnique(t.names, result, pos, "type"); err != nil {
+			return err
 		}
 		if err := addUnique(goNames, names.Go(result), pos, "generated Go declaration"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if len(group) > 1 {
 			if err := addUnique(goNames, "Unknown"+names.Go(result), pos, "generated Go declaration"); err != nil {
-				return nil, nil, nil, nil, err
+				return err
 			}
 			for _, c := range group {
 				if err := addUnique(goNames, names.Go(c.name), c.position, "generated Go declaration"); err != nil {
-					return nil, nil, nil, nil, err
+					return err
 				}
 				for _, f := range c.fields {
 					if hasHTTP && names.Go(f.name) == "MarshalJSON" {
-						return nil, nil, nil, nil, diagnostic(f.position, "sum constructor field %q conflicts with the generated MarshalJSON method", f.name)
+						return diagnostic(f.position, "sum constructor field %q conflicts with the generated MarshalJSON method", f.name)
 					}
 				}
 			}
 		}
 	}
 
-	for _, result := range slices.Sorted(maps.Keys(typeParams)) {
-		pos := groups[result][0].position
-		for _, param := range typeParams[result] {
-			if prev, ok := types[param]; ok {
-				return nil, nil, nil, nil, diagnostic(pos, "type parameter %q of %s shadows type declared at %s", param, result, prev)
+	genericNames := slices.Sorted(maps.Keys(t.params))
+	used := make(map[string]map[string]bool, len(genericNames))
+	for _, result := range genericNames {
+		pos := t.groups[result][0].position
+		used[result] = make(map[string]bool, len(t.params[result]))
+		for _, param := range t.params[result] {
+			if prev, ok := t.names[param]; ok {
+				return diagnostic(pos, "type parameter %q of %s shadows type declared at %s", param, result, prev)
 			}
+			used[result][param] = false
 		}
 	}
 
 	declaredTypeNames := make(map[string]Position, len(s.types))
 	for _, dt := range s.types {
 		if err := checkName(dt.name, dt.position, "type"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 		if isPrimitive(dt.name) {
-			return nil, nil, nil, nil, diagnostic(dt.position, "type name %q is reserved for a primitive", dt.name)
+			return diagnostic(dt.position, "type name %q is reserved for a primitive", dt.name)
 		}
-		if nt, ok := newtypes[dt.name]; ok {
-			return nil, nil, nil, nil, diagnostic(dt.position, "type declaration %q conflicts with scalar newtype declared at %s", dt.name, nt.position)
+		if nt, ok := t.newtypes[dt.name]; ok {
+			return diagnostic(dt.position, "type declaration %q conflicts with scalar newtype declared at %s", dt.name, nt.position)
 		}
-		if _, ok := groups[dt.name]; !ok {
-			return nil, nil, nil, nil, diagnostic(dt.position, "type declaration %q is not constructed by any constructor", dt.name)
+		if _, ok := t.groups[dt.name]; !ok {
+			return diagnostic(dt.position, "type declaration %q is not constructed by any constructor", dt.name)
 		}
-		if !slices.Equal(dt.typeParams, typeParams[dt.name]) {
-			return nil, nil, nil, nil, diagnostic(
+		if !slices.Equal(dt.typeParams, t.params[dt.name]) {
+			return diagnostic(
 				dt.position,
 				"type declaration %q declares type parameters %s; constructors declare %s",
 				dt.name,
 				formatTypeParams(dt.typeParams, ", "),
-				formatTypeParams(typeParams[dt.name], ", "),
+				formatTypeParams(t.params[dt.name], ", "),
 			)
 		}
 		if err := addUnique(declaredTypeNames, dt.name, dt.position, "type declaration"); err != nil {
-			return nil, nil, nil, nil, err
+			return err
 		}
 	}
 
 	for _, c := range s.constructors {
-		inScope := paramSet(c.typeParams)
-		for _, f := range c.fields {
-			if err := validateTypeRef(f.typ, f.position, false, types, newtypes, typeParams, inScope); err != nil {
-				return nil, nil, nil, nil, err
+		for i := range c.fields {
+			f := &c.fields[i]
+			if err := t.validateTypeRef(&f.typ, f.position, used[c.result], false); err != nil {
+				return err
 			}
 		}
 	}
 
-	for _, result := range slices.Sorted(maps.Keys(typeParams)) {
-		params := typeParams[result]
-		used := make(map[string]bool, len(params))
-		for _, c := range groups[result] {
-			for _, f := range c.fields {
-				walkTypeRefNames(f.typ, func(name string) {
-					if slices.Contains(params, name) {
-						used[name] = true
-					}
-				})
-			}
-		}
-		for _, param := range params {
-			if !used[param] {
-				return nil, nil, nil, nil, diagnostic(groups[result][0].position, "type parameter %q of %s is unused", param, result)
+	for _, result := range genericNames {
+		for _, param := range t.params[result] {
+			if !used[result][param] {
+				return diagnostic(t.groups[result][0].position, "type parameter %q of %s is unused", param, result)
 			}
 		}
 	}
 
-	return types, newtypes, groups, typeParams, nil
+	return nil
 }
 
 func validateTypeParams(params []string, pos Position) error {
@@ -257,26 +255,7 @@ func validateTypeParams(params []string, pos Position) error {
 	return nil
 }
 
-func paramSet(params []string) map[string]bool {
-	if len(params) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(params))
-	for _, p := range params {
-		set[p] = true
-	}
-	return set
-}
-
-func validateMethods(
-	s *Schema,
-	permissions map[string]Position,
-	types map[string]Position,
-	newtypes map[string]newtype,
-	groups map[string][]constructor,
-	typeParams map[string][]string,
-	goNames map[string]Position,
-) error {
+func (t *typeTable) validateMethods(s *Schema, permissions, goNames map[string]Position) error {
 	var (
 		methods      = make(map[string]Position, len(s.methods))
 		handlers     = make(map[string]Position, len(s.methods))
@@ -318,11 +297,11 @@ func validateMethods(
 			return err
 		}
 		for _, f := range m.fields {
-			if err := validateTypeRef(f.typ, f.position, false, types, newtypes, typeParams, nil); err != nil {
+			if err := t.validateTypeRef(&f.typ, f.position, nil, false); err != nil {
 				return err
 			}
 		}
-		if err := validateTypeRef(m.response, m.position, true, types, newtypes, typeParams, nil); err != nil {
+		if err := t.validateTypeRef(&m.response, m.position, nil, true); err != nil {
 			return err
 		}
 		if m.permission != "" {
@@ -331,14 +310,14 @@ func validateMethods(
 			}
 		}
 		if m.errorType != nil {
-			if m.errorType.optional || !m.errorType.isPlainName() || m.errorType.name == "" {
+			if m.errorType.Optional || len(m.errorType.TypeArgs) != 0 || m.errorType.Name == "" {
 				return diagnostic(m.position, "method error must be a named constructor type")
 			}
-			if _, ok := groups[m.errorType.name]; !ok {
-				return diagnostic(m.position, "method error %q is not a constructor type", m.errorType.name)
+			if _, ok := t.groups[m.errorType.Name]; !ok {
+				return diagnostic(m.position, "method error %q is not a constructor type", m.errorType.Name)
 			}
-			if len(typeParams[m.errorType.name]) > 0 {
-				return diagnostic(m.position, "method error %q cannot have type parameters", m.errorType.name)
+			if len(t.params[m.errorType.Name]) > 0 {
+				return diagnostic(m.position, "method error %q cannot have type parameters", m.errorType.Name)
 			}
 		}
 		if len(m.http) == 0 {
@@ -353,7 +332,7 @@ func validateMethods(
 			if isRaw(m.response) {
 				return diagnostic(binding.position, "raw method %q cannot have an HTTP binding", m.name)
 			}
-			if err := validateHTTPBinding(binding, m.fields, fields, newtypes); err != nil {
+			if err := validateHTTPBinding(binding, m.fields, fields, t.newtypes); err != nil {
 				return err
 			}
 			pattern := binding.verb + " " + binding.path
@@ -444,28 +423,28 @@ func isMapKeyPrimitive(name string) bool {
 	return false
 }
 
-func isMapKeyType(ref typeRef, newtypes map[string]newtype) bool {
-	if ref.optional || !ref.isPlainName() {
+func isMapKeyType(ref plug.TypeExpr, newtypes map[string]newtype) bool {
+	if ref.Optional || ref.Name == "" || len(ref.TypeArgs) != 0 {
 		return false
 	}
-	if isMapKeyPrimitive(ref.name) {
+	if isMapKeyPrimitive(ref.Name) {
 		return true
 	}
-	nt, ok := newtypes[ref.name]
+	nt, ok := newtypes[ref.Name]
 	return ok && isMapKeyPrimitive(nt.base)
 }
 
-func httpTextType(ref typeRef, newtypes map[string]newtype, allowList bool) bool {
-	if ref.element != nil {
-		return allowList && httpTextType(*ref.element, newtypes, false)
+func httpTextType(ref plug.TypeExpr, newtypes map[string]newtype, allowList bool) bool {
+	if ref.Element != nil {
+		return allowList && httpTextType(*ref.Element, newtypes, false)
 	}
-	if ref.key != nil || len(ref.args) > 0 {
+	if ref.Key != nil || len(ref.TypeArgs) > 0 {
 		return false
 	}
-	if isScalarPrimitive(ref.name) {
+	if isScalarPrimitive(ref.Name) {
 		return true
 	}
-	_, ok := newtypes[ref.name]
+	_, ok := newtypes[ref.Name]
 	return ok
 }
 
@@ -485,7 +464,7 @@ func validateFields(fields []field) error {
 		if err := addUnique(goNames, names.Go(f.name), f.position, "generated Go field"); err != nil {
 			return err
 		}
-		if f.typ.optional {
+		if f.typ.Optional {
 			optional = true
 		} else if optional {
 			return diagnostic(f.position, "required field %q follows an optional extension field", f.name)
@@ -494,175 +473,154 @@ func validateFields(fields []field) error {
 	return nil
 }
 
-func validateTypeRef(
-	ref typeRef,
-	pos Position,
-	response bool,
-	types map[string]Position,
-	newtypes map[string]newtype,
-	typeParams map[string][]string,
-	inScope map[string]bool,
-) error {
-	if ref.element != nil {
-		if ref.element.optional {
+// validateTypeRef resolves type parameters and marks each one used in this scope.
+func (t *typeTable) validateTypeRef(ref *plug.TypeExpr, pos Position, params map[string]bool, response bool) error {
+	switch ref.Kind {
+	case plug.TypeExprList:
+		if ref.Element.Optional {
 			return diagnostic(pos, "list elements cannot be optional; wrap the list instead")
 		}
-		return validateTypeRef(*ref.element, pos, false, types, newtypes, typeParams, inScope)
-	}
-	if ref.key != nil && ref.value != nil {
-		if ref.key.optional {
+		return t.validateTypeRef(ref.Element, pos, params, false)
+	case plug.TypeExprMap:
+		if ref.Key.Optional {
 			return diagnostic(pos, "map keys cannot be optional")
 		}
-		if ref.value.optional {
+		if ref.Value.Optional {
 			return diagnostic(pos, "map values cannot be optional; wrap the map instead")
 		}
-		keyIsParam := ref.key.isPlainName() && inScope[ref.key.name]
-		if !keyIsParam && !isMapKeyType(*ref.key, newtypes) {
-			return diagnostic(pos, "map key type %q must be string, i32, i64, u32, u64, or a newtype of one", ref.key.String())
+		if _, ok := params[ref.Key.Name]; ok && len(ref.Key.TypeArgs) == 0 {
+			ref.Key.Kind = plug.TypeExprTypeParam
+			params[ref.Key.Name] = true
+		} else if !isMapKeyType(*ref.Key, t.newtypes) {
+			return diagnostic(pos, "map key type %q must be string, i32, i64, u32, u64, or a newtype of one", ref.Key.String())
 		}
-		return validateTypeRef(*ref.value, pos, false, types, newtypes, typeParams, inScope)
+		return t.validateTypeRef(ref.Value, pos, params, false)
 	}
-	if inScope[ref.name] {
-		if len(ref.args) > 0 {
-			return diagnostic(pos, "type parameter %q cannot take type arguments", ref.name)
+	if _, ok := params[ref.Name]; ok {
+		if len(ref.TypeArgs) > 0 {
+			return diagnostic(pos, "type parameter %q cannot take type arguments", ref.Name)
+		}
+		ref.Kind = plug.TypeExprTypeParam
+		params[ref.Name] = true
+		return nil
+	}
+	if isPrimitive(ref.Name) {
+		if len(ref.TypeArgs) > 0 {
+			return diagnostic(pos, "primitive %q cannot take type arguments", ref.Name)
+		}
+		if (ref.Name == "void" || ref.Name == "raw") && (!response || ref.Optional) {
+			return diagnostic(pos, "%s is only valid as a non-optional method response", ref.Name)
 		}
 		return nil
 	}
-	if isPrimitive(ref.name) {
-		if len(ref.args) > 0 {
-			return diagnostic(pos, "primitive %q cannot take type arguments", ref.name)
-		}
-		if (ref.name == "void" || ref.name == "raw") && (!response || ref.optional) {
-			return diagnostic(pos, "%s is only valid as a non-optional method response", ref.name)
-		}
-		return nil
+	if _, ok := t.names[ref.Name]; !ok {
+		return diagnostic(pos, "unknown type %q", ref.Name)
 	}
-	if _, ok := types[ref.name]; !ok {
-		return diagnostic(pos, "unknown type %q", ref.name)
-	}
-	wantParams := len(typeParams[ref.name])
-	if len(ref.args) != wantParams {
+	wantParams := len(t.params[ref.Name])
+	if len(ref.TypeArgs) != wantParams {
 		if wantParams == 0 {
-			return diagnostic(pos, "type %q does not accept type arguments", ref.name)
+			return diagnostic(pos, "type %q does not accept type arguments", ref.Name)
 		}
-		return diagnostic(pos, "type %q expects %d type arguments, got %d", ref.name, wantParams, len(ref.args))
+		return diagnostic(pos, "type %q expects %d type arguments, got %d", ref.Name, wantParams, len(ref.TypeArgs))
 	}
-	for _, arg := range ref.args {
-		if arg.optional {
+	for i := range ref.TypeArgs {
+		arg := &ref.TypeArgs[i]
+		if arg.Optional {
 			return diagnostic(pos, "type arguments cannot be optional")
 		}
-		if err := validateTypeRef(arg, pos, false, types, newtypes, typeParams, inScope); err != nil {
+		if err := t.validateTypeRef(arg, pos, params, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateMapKeyConstraints(
-	s *Schema,
-	groups map[string][]constructor,
-	newtypes map[string]newtype,
-	typeParams map[string][]string,
-) error {
-	if len(typeParams) == 0 {
+func (t *typeTable) validateMapKeyConstraints(s *Schema) error {
+	if len(t.params) == 0 {
 		return nil
 	}
-	needsKey := make(map[string][]bool, len(typeParams))
-	for name, params := range typeParams {
-		needsKey[name] = make([]bool, len(params))
+	generic := make(map[string]plug.Type, len(t.params))
+	for name, params := range t.params {
+		typ := plug.Type{TypeParams: params}
+		for _, c := range t.groups[name] {
+			typ.Constructors = append(typ.Constructors, plug.Constructor{Fields: runtimeFields(c.fields)})
+		}
+		generic[name] = typ
 	}
-
-	var mark func(owner string, params []string, ref typeRef) bool
-	mark = func(owner string, params []string, ref typeRef) bool {
-		changed := false
-		if ref.element != nil {
-			return mark(owner, params, *ref.element)
+	needs := MapKeyParams(generic)
+	var check func(plug.TypeExpr, Position) error
+	check = func(ref plug.TypeExpr, pos Position) error {
+		switch ref.Kind {
+		case plug.TypeExprList:
+			return check(*ref.Element, pos)
+		case plug.TypeExprMap:
+			return check(*ref.Value, pos)
 		}
-		if ref.key != nil && ref.value != nil {
-			if ref.key.isPlainName() {
-				if idx := slices.Index(params, ref.key.name); idx >= 0 && !needsKey[owner][idx] {
-					needsKey[owner][idx] = true
-					changed = true
-				}
+		for i, arg := range ref.TypeArgs {
+			param := t.params[ref.Name][i]
+			if needs[ref.Name][param] && arg.Kind != plug.TypeExprTypeParam && !isMapKeyType(arg, t.newtypes) {
+				return diagnostic(pos, "type argument %q for %s must be a valid map key (string, i32, i64, u32, u64, or a newtype of one)", arg.String(), ref.Name)
 			}
-			if mark(owner, params, *ref.value) {
-				changed = true
-			}
-			return changed
-		}
-		targetNeeds := needsKey[ref.name]
-		for j, arg := range ref.args {
-			if j < len(targetNeeds) && targetNeeds[j] && arg.isPlainName() {
-				if idx := slices.Index(params, arg.name); idx >= 0 && !needsKey[owner][idx] {
-					needsKey[owner][idx] = true
-					changed = true
-				}
-			}
-			if mark(owner, params, arg) {
-				changed = true
-			}
-		}
-		return changed
-	}
-
-	for {
-		changed := false
-		for name, params := range typeParams {
-			for _, c := range groups[name] {
-				for _, f := range c.fields {
-					if mark(name, params, f.typ) {
-						changed = true
-					}
-				}
-			}
-		}
-		if !changed {
-			break
-		}
-	}
-
-	var check func(ref typeRef, pos Position, inScope map[string]bool) error
-	check = func(ref typeRef, pos Position, inScope map[string]bool) error {
-		if ref.element != nil {
-			return check(*ref.element, pos, inScope)
-		}
-		if ref.key != nil && ref.value != nil {
-			return check(*ref.value, pos, inScope)
-		}
-		targetNeeds := needsKey[ref.name]
-		for j, arg := range ref.args {
-			if j < len(targetNeeds) && targetNeeds[j] {
-				argIsParam := arg.isPlainName() && inScope[arg.name]
-				if !argIsParam && !isMapKeyType(arg, newtypes) {
-					return diagnostic(pos, "type argument %q for %s must be a valid map key (string, i32, i64, u32, u64, or a newtype of one)", arg.String(), ref.name)
-				}
-			}
-			if err := check(arg, pos, inScope); err != nil {
+			if err := check(arg, pos); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-
 	for _, c := range s.constructors {
-		inScope := paramSet(c.typeParams)
 		for _, f := range c.fields {
-			if err := check(f.typ, f.position, inScope); err != nil {
+			if err := check(f.typ, f.position); err != nil {
 				return err
 			}
 		}
 	}
 	for _, m := range s.methods {
 		for _, f := range m.fields {
-			if err := check(f.typ, f.position, nil); err != nil {
+			if err := check(f.typ, f.position); err != nil {
 				return err
 			}
 		}
-		if err := check(m.response, m.position, nil); err != nil {
+		if err := check(m.response, m.position); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// MapKeyParams reports which parameters of each validated type must be valid map keys.
+func MapKeyParams(types map[string]plug.Type) map[string]map[string]bool {
+	needs := make(map[string]map[string]bool)
+	// Types cannot be recursive, so we can follow uses like
+	// Wrapper<T> containing Dict<T, string> in a single pass.
+	var visit func(string) map[string]bool
+	visit = func(name string) map[string]bool {
+		if params, ok := needs[name]; ok {
+			return params
+		}
+		params := make(map[string]bool)
+		for _, c := range types[name].Constructors {
+			for _, f := range c.Fields {
+				walkType(&f.Type, func(ref *plug.TypeExpr) {
+					if ref.Kind == plug.TypeExprMap && ref.Key.Kind == plug.TypeExprTypeParam {
+						params[ref.Key.Name] = true
+					}
+					for i, arg := range ref.TypeArgs {
+						if arg.Kind == plug.TypeExprTypeParam && visit(ref.Name)[types[ref.Name].TypeParams[i]] {
+							params[arg.Name] = true
+						}
+					}
+				})
+			}
+		}
+		needs[name] = params
+		return params
+	}
+	for name, typ := range types {
+		if len(typ.TypeParams) > 0 {
+			visit(name)
+		}
+	}
+	return needs
 }
 
 func rejectRecursiveTypes(groups map[string][]constructor) error {
@@ -670,7 +628,8 @@ func rejectRecursiveTypes(groups map[string][]constructor) error {
 	for result, constructors := range groups {
 		for _, c := range constructors {
 			for _, f := range c.fields {
-				walkTypeRefNames(f.typ, func(name string) {
+				walkType(&f.typ, func(ref *plug.TypeExpr) {
+					name := ref.Name
 					if _, ok := groups[name]; ok {
 						edges[result] = append(edges[result], name)
 					}
@@ -718,9 +677,10 @@ func rejectRecursiveTypes(groups map[string][]constructor) error {
 	return nil
 }
 
-func referencedName(ref typeRef, names map[string]bool) string {
+func referencedName(ref plug.TypeExpr, names map[string]bool) string {
 	var found string
-	walkTypeRefNames(ref, func(name string) {
+	walkType(&ref, func(t *plug.TypeExpr) {
+		name := t.Name
 		if found == "" && names[name] {
 			found = name
 		}
@@ -768,9 +728,10 @@ func checkQualifiedName(name string, pos Position, kind string) error {
 	return checkName(m, pos, kind)
 }
 
-type pathParam struct {
-	name     string
-	wildcard bool
+// PathParam names a field in an HTTP path pattern.
+type PathParam struct {
+	Name     string
+	Wildcard bool
 }
 
 func validateHTTPBinding(
@@ -782,25 +743,25 @@ func validateHTTPBinding(
 	if !slices.Contains([]string{"DELETE", "GET", "PATCH", "POST", "PUT"}, binding.verb) {
 		return diagnostic(binding.position, "unsupported HTTP verb %q", binding.verb)
 	}
-	params, err := pathParameters(binding.path)
+	params, err := PathParameters(binding.path)
 	if err != nil {
 		return diagnostic(binding.position, "invalid HTTP path %q: %v", binding.path, err)
 	}
 	for _, param := range params {
-		f, ok := fieldByName[param.name]
+		f, ok := fieldByName[param.Name]
 		if !ok {
-			return diagnostic(binding.position, "HTTP path parameter %q is not a request field", param.name)
+			return diagnostic(binding.position, "HTTP path parameter %q is not a request field", param.Name)
 		}
 		if !httpTextType(f.typ, newtypes, false) {
-			return diagnostic(binding.position, "HTTP path parameter %q must be a scalar field", param.name)
+			return diagnostic(binding.position, "HTTP path parameter %q must be a scalar field", param.Name)
 		}
-		if param.wildcard {
-			base := f.typ.name
+		if param.Wildcard {
+			base := f.typ.Name
 			if nt, ok := newtypes[base]; ok {
 				base = nt.base
 			}
 			if base != "string" {
-				return diagnostic(binding.position, "HTTP wildcard parameter %q must be a string field", param.name)
+				return diagnostic(binding.position, "HTTP wildcard parameter %q must be a string field", param.Name)
 			}
 		}
 	}
@@ -824,7 +785,8 @@ func checkHTTPPattern(mux *http.ServeMux, pattern string) (err error) {
 	return nil
 }
 
-func pathParameters(path string) ([]pathParam, error) {
+// PathParameters returns the parameters in path order.
+func PathParameters(path string) ([]PathParam, error) {
 	if !strings.HasPrefix(path, "/") {
 		return nil, errors.New("path must start with '/'")
 	}
@@ -832,27 +794,23 @@ func pathParameters(path string) ([]pathParam, error) {
 		return nil, errors.New("query strings and fragments are not allowed")
 	}
 	var (
-		result []pathParam
+		result []PathParam
 		seen   = make(map[string]bool)
 	)
-	for offset := 0; offset < len(path); {
-		start := strings.IndexByte(path[offset:], '{')
-		if start < 0 {
-			if strings.ContainsRune(path[offset:], '}') {
-				return nil, errors.New("unmatched '}'")
-			}
-			break
-		}
-		start += offset
-		if strings.ContainsRune(path[offset:start], '}') {
+	for {
+		prefix, rest, found := strings.Cut(path, "{")
+		if strings.ContainsRune(prefix, '}') {
 			return nil, errors.New("unmatched '}'")
 		}
-		end := strings.IndexByte(path[start+1:], '}')
-		if end < 0 {
+		if !found {
+			return result, nil
+		}
+		raw, suffix, found := strings.Cut(rest, "}")
+		if !found {
 			return nil, errors.New("unmatched '{'")
 		}
-		end += start + 1
-		name, wildcard := strings.CutSuffix(path[start+1:end], "...")
+		path = suffix
+		name, wildcard := strings.CutSuffix(raw, "...")
 		if !validIdentifier(name) {
 			return nil, fmt.Errorf("invalid parameter %q", name)
 		}
@@ -860,8 +818,6 @@ func pathParameters(path string) ([]pathParam, error) {
 			return nil, fmt.Errorf("duplicate parameter %q", name)
 		}
 		seen[name] = true
-		result = append(result, pathParam{name: name, wildcard: wildcard})
-		offset = end + 1
+		result = append(result, PathParam{Name: name, Wildcard: wildcard})
 	}
-	return result, nil
 }

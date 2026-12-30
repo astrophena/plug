@@ -47,6 +47,21 @@ func TestComments(t *testing.T) {
 	testutil.AssertEqual(t, w.buf.String(), "  // a\n  // b\n  // c\n  // d\n  // e\n  // f\n")
 }
 
+func TestGoGenericMapKey(t *testing.T) {
+	s := mustParse(t, `
+package sets
+set keys: map<K, bool> = Set<K>
+sets.all -> Set<string> http GET "/all"
+`)
+	got, err := Go(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(got, []byte(`"encoding/json/v2"`)) {
+		t.Error("missing JSON import for the generic record decoder")
+	}
+}
+
 func TestJSONEmpty(t *testing.T) {
 	got, err := JSON(mustParse(t, "package empty"))
 	if err != nil {

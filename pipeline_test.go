@@ -457,10 +457,6 @@ func TestPipelineDiamondParallel(t *testing.T) {
 
 		writesBefore := counted.writes.Load()
 
-		// Step 0: listUsers(10) [suppressed]
-		// Step 1: getUser($0[0].id)
-		// Step 2: getUser($0[1].id)
-		// Step 3: saveNote(title: $1.name, meta: {"team": $2.tags["team"]}, author: $1)
 		p := c.Pipeline()
 		p0 := p.Call(rpcs.listUsers, 10)
 		p0.SuppressResponse()
@@ -483,7 +479,7 @@ func TestPipelineDiamondParallel(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- p.Do(t.Context()) }()
 
-		// Both getUser calls must start concurrently on the server before release.
+		// Both lookups must start before either can finish.
 		got1 := <-arrived
 		got2 := <-arrived
 		if got1 == got2 || (got1 != 1 && got1 != 2) || (got2 != 1 && got2 != 2) {
@@ -495,10 +491,8 @@ func TestPipelineDiamondParallel(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Client sent exactly 1 write (one Pipeline frame) for all 4 RPCs.
 		testutil.AssertEqual(t, counted.writes.Load()-writesBefore, int64(1))
 
-		// Suppressed step returns zero value and nil error.
 		suppressedVal, err := p0.Value()
 		if err != nil || suppressedVal != nil {
 			t.Fatalf("p0.Value() = (%v, %v); want (nil, nil)", suppressedVal, err)
@@ -520,21 +514,17 @@ func TestPipelineGenericsSumsAndOptionals(t *testing.T) {
 		s, rpcs := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
 		c := connect(t, s, ClientOptions{Pipelines: true})
 
-		// Chain generic Page<User> pagination via optional Cursor?, plus sum Role.level extraction.
 		p := c.Pipeline()
 		page1 := p.Call(rpcs.listPage, None[string]())
 		page2 := p.CallOps(rpcs.listPage, []PipelineOp{
 			SpliceOp(page1.Step(), []PathSegment{FieldPath("nextCursor")}, plugimpl.OptionalType(plugimpl.NamedType("Cursor"))),
 		})
-		// Extract admin.level from page1.items[0].role.level.
 		level := p.CallOps(rpcs.echoU32, []PipelineOp{
 			SpliceOp(page1.Step(), []PathSegment{FieldPath("items"), IndexPath(0), FieldPath("role"), FieldPath("level")}, plugimpl.PrimitiveType("u32")),
 		})
-		// Attempt to extract guest.level from page2.items[0].role.level -> non-fatal ErrorPipeline.
 		badRole := p.CallOps(rpcs.echoU32, []PipelineOp{
 			SpliceOp(page2.Step(), []PathSegment{FieldPath("items"), IndexPath(0), FieldPath("role"), FieldPath("level")}, plugimpl.PrimitiveType("u32")),
 		})
-		// Attempt to unwrap omitted trailing optional page2.nextCursor into non-optional string -> ErrorPipeline.
 		badNil := p.CallOps(rpcs.saveNote, []PipelineOp{
 			SpliceOp(page2.Step(), []PathSegment{FieldPath("nextCursor")}, plugimpl.PrimitiveType("string")),
 			LiteralOp([]byte{0}),
@@ -557,7 +547,6 @@ func TestPipelineGenericsSumsAndOptionals(t *testing.T) {
 		_, err = badNil.Value()
 		checkError(t, err, ErrorPipeline, "got nil")
 
-		// Connection remains healthy after non-fatal pipeline errors.
 		got, err := c.Call(t.Context(), rpcs.echoU32, 99)
 		if err != nil || got != 99 {
 			t.Fatalf("post-error call = (%d, %v)", got, err)
@@ -577,7 +566,6 @@ func TestPipelineNestedRecordLengthAndErrors(t *testing.T) {
 		})
 		c := connect(t, s, ClientOptions{Pipelines: true})
 
-		// Construct an optional nested User record inside saveNote using BeginLengthOp/EndLengthOp.
 		p := c.Pipeline()
 		u1 := p.Call(rpcs.getUser, 1)
 		longName := strings.Repeat("x", 200) // forces multi-byte record body length varint
@@ -598,14 +586,12 @@ func TestPipelineNestedRecordLengthAndErrors(t *testing.T) {
 			EndLengthOp(),
 		})
 
-		// Upstream ApplicationError must skip downstream step with ErrorDependencyFailed.
 		missing := p.Call(rpcs.getUser, 999)
 		skipped := p.CallOps(rpcs.saveNote, []PipelineOp{
 			SpliceOp(missing.Step(), []PathSegment{FieldPath("name")}, plugimpl.PrimitiveType("string")),
 			LiteralOp([]byte{0}),
 		})
 
-		// Incompatible newtype (UserID into OtherID) must fail with non-fatal ErrorPipeline.
 		badNewtype := p.CallOps(rpcs.echoU32, []PipelineOp{
 			SpliceOp(u1.Step(), []PathSegment{FieldPath("id")}, plugimpl.NamedType("OtherID")),
 		})
@@ -640,7 +626,6 @@ func TestPipelineMaxConcurrentCallsNoDeadlock(t *testing.T) {
 		}, pipeHandlers{})
 		c := connect(t, s, ClientOptions{Pipelines: true})
 
-		// 5 sequential dependent steps with MaxConcurrentCalls == 1 must complete without deadlocking.
 		p := c.Pipeline()
 		prev := p.Call(rpcs.echoU32, 42)
 		for range 4 {
@@ -693,7 +678,6 @@ func TestPipelineCancellationAndShutdown(t *testing.T) {
 		}
 		<-canceled
 
-		// Subsequent call on the same connection succeeds.
 		got, err := c.Call(t.Context(), rpcs.getUser, 1)
 		if err != nil || got.Name != "Alice" {
 			t.Fatalf("post-cancel call = (%+v, %v)", got, err)
@@ -704,7 +688,6 @@ func TestPipelineCancellationAndShutdown(t *testing.T) {
 func TestPipelineClientFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, rpcs := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
-		// Default ClientOptions leaves Pipelines disabled, exercising client-side sequential fallback.
 		c := connect(t, s, ClientOptions{})
 		testutil.AssertEqual(t, c.SupportsPipelines(), false)
 
@@ -714,8 +697,22 @@ func TestPipelineClientFallback(t *testing.T) {
 		p1 := p.CallOps(rpcs.getUser, []PipelineOp{
 			SpliceOp(p0.Step(), []PathSegment{IndexPath(0), FieldPath("id")}, plugimpl.NamedType("UserID")),
 		})
+		bad := p.CallOps(rpcs.echoU32, []PipelineOp{
+			SpliceOp(p0.Step(), []PathSegment{IndexPath(99)}, plugimpl.PrimitiveType("u32")),
+		})
+		skipped := p.CallOps(rpcs.echoU32, []PipelineOp{
+			SpliceOp(bad.Step(), nil, plugimpl.PrimitiveType("u32")),
+		})
+		independent := p.Call(rpcs.echoU32, 42)
 		if err := p.Do(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		_, err := bad.Value()
+		checkError(t, err, ErrorPipeline, "list index out of range")
+		_, err = skipped.Value()
+		checkError(t, err, ErrorDependencyFailed, fmt.Sprintf("dependency step %d failed", bad.Step()))
+		if got, err := independent.Value(); err != nil || got != 42 {
+			t.Fatalf("independent call = (%d, %v)", got, err)
 		}
 		u, err := p1.Value()
 		if err != nil || u.Name != "Alice" {
@@ -820,7 +817,7 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			bigName := strings.Repeat("a", 200)
 			s, rpcs := newPipelineTestServer(t, ServerOptions{
-				// Fits 2 intermediate ~225-byte User responses, far below 10 * 225 = 2250 bytes.
+				// Two responses fit. The full chain would exceed this limit.
 				Limits: Limits{MaxPipelineRetainedBytes: 600},
 			}, pipeHandlers{
 				getUser: func(_ context.Context, id int64) (pipeUser, error) {
@@ -857,7 +854,7 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			bigName := strings.Repeat("b", 200)
 			s, rpcs := newPipelineTestServer(t, ServerOptions{
-				// Fits one ~225-byte User response, not two simultaneously retained for fan-in.
+				// Only one of the two responses fits.
 				Limits: Limits{MaxPipelineRetainedBytes: 300},
 			}, pipeHandlers{
 				getUser: func(_ context.Context, id int64) (pipeUser, error) {
@@ -880,18 +877,15 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Both upstream steps succeeded and returned their own responses.
 			if _, err := u1.Value(); err != nil {
 				t.Fatalf("u1 err = %v", err)
 			}
 			if _, err := u2.Value(); err != nil {
 				t.Fatalf("u2 err = %v", err)
 			}
-			// Fan-in dependent failed with ErrorPipeline because retaining both exceeded 300 bytes.
 			_, err := fanIn.Value()
 			checkError(t, err, ErrorPipeline, "retained response bytes exceed maximum")
 
-			// Connection remains healthy.
 			got, err := c.Call(t.Context(), rpcs.echoU32, 7)
 			if err != nil || got != 7 {
 				t.Fatalf("post-limit call = (%d, %v)", got, err)
@@ -958,7 +952,6 @@ func TestPipelineSecurityAndLimits(t *testing.T) {
 			// Wait for servePipeline to finish cleanup and release its pipeline slot.
 			synctest.Wait()
 
-			// After p1 completes, new pipelines succeed again.
 			p3 := c.Pipeline()
 			r3 := p3.Call(rpcs.echoU32, 9)
 			if err := p3.Do(t.Context()); err != nil {
@@ -982,8 +975,7 @@ func TestPipelineNoDuplicateStepExecution(t *testing.T) {
 	})
 	c := connect(t, s, ClientOptions{Pipelines: true})
 
-	// Run repeatedly without synctest so fast root completion genuinely races
-	// with the server's initial root-scheduling loop under -race.
+	// Race the first completed step against the loop that schedules independent steps.
 	const iterations = 100
 	const dependents = 10
 	for range iterations {
@@ -1081,13 +1073,12 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 			<-step0Started
 			<-step2Started
 
-			// Cancel only step 0 (ID 10), not the whole pipeline (ID 1).
+			// Cancel step 0 (ID 10) and leave its sibling running.
 			if err := f.writeCancel(10); err != nil {
 				t.Fatal(err)
 			}
 			<-step0Canceled
 
-			// Step 1 (dependent on step 0) must fail with ErrorDependencyFailed while step 0 sends no response.
 			fr, err := f.readFrame()
 			if err != nil {
 				t.Fatal(err)
@@ -1196,10 +1187,8 @@ func TestPipelineIndividualStepCancellation(t *testing.T) {
 			testutil.AssertEqual(t, frames[20].kind, frameResponse)
 			testutil.AssertEqual(t, frames[22].kind, frameProtocolError)
 			testutil.AssertEqual(t, ErrorCode(frames[22].code), ErrorDependencyFailed)
-			// Only step 0 ran; canceled step 1 and dependent step 2 did not invoke handlers.
 			testutil.AssertEqual(t, calls.Load(), int32(1))
 
-			// Canceled step ID 21 can be reused cleanly.
 			arg77, _ := plugimpl.Encode(plugimpl.U32Codec, uint32(77), DefaultMaxListElements)
 			if err := f.writeRequest(21, pipeMethodEchoU32, arg77); err != nil {
 				t.Fatal(err)
@@ -1238,19 +1227,16 @@ func FuzzDecodePipelinePayload(f *testing.F) {
 		if len(steps) == 0 || len(steps) > int(DefaultMaxPipelineSteps) {
 			t.Fatalf("unexpected step count %d", len(steps))
 		}
-		// Ensure round-trip encode of valid decoded payload does not panic.
 		_, _ = encodePipelinePayload(steps, DefaultMaxFrameSize, DefaultMaxPipelineOps)
 	})
 }
 
 func TestExtractWireValueBounds(t *testing.T) {
 	sch := pipelineTestSchema()
-	// Empty / truncated wire payloads must fail cleanly without panicking.
 	_, _, err := extractWireValue(sch, plugimpl.NamedType("User"), []byte{50, 1, 2}, []PathSegment{FieldPath("name")}, Limits{MaxListElements: 10})
 	if err == nil {
 		t.Fatal("expected error on truncated record")
 	}
-	// Map key lookup on valid bytes where key is missing.
 	mapBytes, err := plugimpl.Encode(plugimpl.MapCodec(plugimpl.StringCodec, plugimpl.StringCodec), map[string]string{"a": "1"}, 10)
 	if err != nil {
 		t.Fatal(err)

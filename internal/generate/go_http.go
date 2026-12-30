@@ -35,10 +35,10 @@ func (g *goHTTPGenerator) generate() []byte {
 	g.writeTypes()
 	g.writeRequests()
 	g.writeJSON()
-	if g.hasOptional() {
-		g.writeOption()
+	if g.uses(func(t plug.TypeExpr) bool { return t.Optional }) {
+		g.buf.WriteString(httpOptionCode)
 	}
-	g.writeHTTPError()
+	g.buf.WriteString(httpErrorCode)
 	g.writeClient()
 	return g.buf.Bytes()
 }
@@ -58,14 +58,6 @@ func (g *goHTTPGenerator) writeImports() {
 	}
 	g.line(")")
 	g.line("")
-}
-
-func (g *goHTTPGenerator) writeOption() {
-	g.buf.WriteString(httpOptionCode)
-}
-
-func (g *goHTTPGenerator) writeHTTPError() {
-	g.buf.WriteString(httpErrorCode)
 }
 
 func (g *goHTTPGenerator) writeClient() {
@@ -340,7 +332,7 @@ func (g *goHTTPGenerator) writeClientMethod(hm httpMethod) {
 	g.line("\t\tzero %s", sig.response)
 	g.line("\t\tresult %s", sig.response)
 	g.line("\t)")
-	if g.typeContainsSum(m.Response) {
+	if g.needsCustomDecoder(m.Response) {
 		g.line("\tvar data jsontext.Value")
 		g.line("\tif err := c.do(ctx, %s, %s, %s, &data); err != nil {", verbArg, pathArg, bodyArg)
 		g.line("\t\treturn zero, err")
@@ -390,27 +382,6 @@ func (g *goHTTPGenerator) scalarFormatExpr(expr string, ref plug.TypeExpr) strin
 	}
 }
 
-func (g *goHTTPGenerator) hasOptional() bool {
-	for _, c := range g.constructors {
-		for _, f := range c.Fields {
-			if f.Type.Optional {
-				return true
-			}
-		}
-	}
-	for _, m := range g.methods {
-		for _, f := range m.Fields {
-			if f.Type.Optional {
-				return true
-			}
-		}
-		if m.Response.Optional {
-			return true
-		}
-	}
-	return false
-}
-
 func (g *goHTTPGenerator) urlImports() []string {
 	var useURL, useBase64, useStrconv bool
 	checkField := func(field plug.Field) {
@@ -445,7 +416,7 @@ func (g *goHTTPGenerator) urlImports() []string {
 	if useStrconv {
 		imports = append(imports, "strconv")
 	}
-	if g.usesTime() {
+	if g.uses(usesTime) {
 		imports = append(imports, "time")
 	}
 	return imports

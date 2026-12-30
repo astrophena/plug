@@ -14,7 +14,6 @@ import (
 	"math"
 	"net"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
@@ -47,27 +46,14 @@ type PathSegment struct {
 }
 
 // FieldPath addresses a record or sum constructor field by name.
-func FieldPath(name string) PathSegment {
-	return PathSegment{
-		kind: pathField,
-		name: name,
-	}
-}
+func FieldPath(name string) PathSegment { return PathSegment{kind: pathField, name: name} }
 
 // IndexPath addresses a list element by zero-based index.
-func IndexPath(index uint32) PathSegment {
-	return PathSegment{
-		kind:  pathIndex,
-		index: index,
-	}
-}
+func IndexPath(index uint32) PathSegment { return PathSegment{kind: pathIndex, index: index} }
 
 // MapKeyPath addresses a map entry using its canonical wire-encoded key bytes.
 func MapKeyPath(encodedKey []byte) PathSegment {
-	return PathSegment{
-		kind: pathMapKey,
-		key:  bytes.Clone(encodedKey),
-	}
+	return PathSegment{kind: pathMapKey, key: bytes.Clone(encodedKey)}
 }
 
 type pipelineOpKind uint8
@@ -89,17 +75,13 @@ type PipelineOp struct {
 	expect  TypeExpr
 }
 
-// LiteralOp appends pre-encoded wire bytes directly to a pipelined request.
+// LiteralOp appends a copy of the encoded bytes to a request.
 func LiteralOp(data []byte) PipelineOp {
-	return PipelineOp{
-		kind:    opLiteral,
-		literal: bytes.Clone(data),
-	}
+	return PipelineOp{kind: opLiteral, literal: bytes.Clone(data)}
 }
 
-// SpliceOp inserts a value extracted from an earlier step's response.
-// step must be less than the current step's index.
-// expect specifies the target schema type at this splice site.
+// SpliceOp inserts the value at path in an earlier step's response.
+// The destination field must have type expect.
 func SpliceOp(step int, path []PathSegment, expect TypeExpr) PipelineOp {
 	return PipelineOp{
 		kind:   opSplice,
@@ -115,7 +97,8 @@ func BeginLengthOp() PipelineOp { return PipelineOp{kind: opBeginLength} }
 // EndLengthOp finishes the innermost body started by [BeginLengthOp].
 func EndLengthOp() PipelineOp { return PipelineOp{kind: opEndLength} }
 
-// Pipeline builds a DAG of RPC calls to execute on the server in a single round trip.
+// Pipeline groups calls so the server can run them in one round trip.
+// Each call can use results from earlier calls.
 // Its methods are not safe for concurrent use.
 type Pipeline struct {
 	client *Client
@@ -128,7 +111,6 @@ type pipelineStep struct {
 	index            int
 	method           Method
 	ops              []PipelineOp
-	deps             []int
 	suppressResponse bool
 	finish           func(result frame, limits Limits) error
 }
@@ -145,9 +127,9 @@ type Promise[Response any] struct {
 // Step returns the zero-based step index of pr in its pipeline.
 func (pr *Promise[Response]) Step() int { return pr.step.index }
 
-// SuppressResponse asks the server to omit the success response payload for pr.
-// Downstream steps can still splice values from pr.
-// Calling [Promise.Value] after a suppressed success returns the zero value and nil error.
+// SuppressResponse asks the server to omit the result of a successful call.
+// Later steps can still use the result.
+// On success, [Promise.Value] returns the zero value and a nil error.
 func (pr *Promise[Response]) SuppressResponse() { pr.step.suppressResponse = true }
 
 // Value returns the decoded response or error after [Pipeline.Do] completes.
@@ -199,15 +181,10 @@ func (p *Pipeline) CallOps[Request, Response any](
 	}
 
 	idx := len(p.steps)
-	var deps []int
 	for _, op := range ops {
-		if op.kind != opSplice {
-			continue
-		}
-		if op.step < 0 || op.step >= idx {
+		if op.kind == opSplice && (op.step < 0 || op.step >= idx) {
 			p.fail(fmt.Errorf("plug: pipeline step %d references invalid step %d", idx, op.step))
-		} else if !slices.Contains(deps, op.step) {
-			deps = append(deps, op.step)
+			break
 		}
 	}
 
@@ -215,7 +192,6 @@ func (p *Pipeline) CallOps[Request, Response any](
 		index:  idx,
 		method: rpc.Method(),
 		ops:    slices.Clone(ops),
-		deps:   deps,
 	}
 	pr := &Promise[Response]{step: step}
 	step.finish = func(result frame, limits Limits) error {
@@ -244,12 +220,11 @@ func (p *Pipeline) failedPromise[Response any](err error) *Promise[Response] {
 	return &Promise[Response]{step: &pipelineStep{index: len(p.steps)}}
 }
 
-// Do executes all steps in p and waits for every step's result.
-// When the connection does not support Plug Pipelines,
-// Do executes steps sequentially on the client.
+// Do runs the pipeline and waits for all results.
+// If the connection lacks pipeline support, the client runs one call at a time.
 //
 // Do returns an error for validation, cancellation, or connection failures.
-// Per-step application and protocol errors are reported via each [Promise.Value].
+// Use [Promise.Value] to check individual calls for errors.
 func (p *Pipeline) Do(ctx context.Context) error {
 	if p == nil || p.client == nil {
 		return errors.New("plug: client is nil")
@@ -345,43 +320,7 @@ func (p *Pipeline) doSequential(ctx context.Context) error {
 		failed    = make([]bool, len(p.steps))
 	)
 	for i, step := range p.steps {
-		failedDep := -1
-		for _, dep := range step.deps {
-			if failed[dep] {
-				failedDep = dep
-				break
-			}
-		}
-		if failedDep >= 0 {
-			failed[i] = true
-			fr := frame{
-				kind:    frameProtocolError,
-				code:    uint32(ErrorDependencyFailed),
-				payload: fmt.Appendf(nil, "dependency step %d failed", failedDep),
-			}
-			if err := step.finish(fr, p.client.limits); err != nil {
-				return err
-			}
-			continue
-		}
-
-		payload, err := assemblePipelineRequest(p.client.schema, step.ops, responses, p.client.limits)
-		if err != nil {
-			failed[i] = true
-			fr := frame{
-				kind:    frameProtocolError,
-				code:    uint32(ErrorPipeline),
-				payload: []byte(err.Error()),
-			}
-			if finishErr := step.finish(fr, p.client.limits); finishErr != nil {
-				return finishErr
-			}
-			continue
-		}
-
-		fr, err := p.client.call(ctx, clientRequest{
-			frame: frame{kind: frameRequest, code: step.method.ID, payload: payload},
-		})
+		fr, err := p.client.runSequentialStep(ctx, step, responses, failed)
 		if err != nil {
 			return err
 		}
@@ -404,7 +343,24 @@ func (p *Pipeline) doSequential(ctx context.Context) error {
 	return nil
 }
 
-// Server pipeline execution.
+func (c *Client) runSequentialStep(ctx context.Context, step *pipelineStep, responses []stepResponse, failed []bool) (frame, error) {
+	for _, op := range step.ops {
+		if op.kind == opSplice && failed[op.step] {
+			return frame{
+				kind:    frameProtocolError,
+				code:    uint32(ErrorDependencyFailed),
+				payload: fmt.Appendf(nil, "dependency step %d failed", op.step),
+			}, nil
+		}
+	}
+	payload, err := assemblePipelineRequest(c.schema, step.ops, responses, c.limits)
+	if err != nil {
+		return frame{kind: frameProtocolError, code: uint32(ErrorPipeline), payload: []byte(err.Error())}, nil
+	}
+	return c.call(ctx, clientRequest{
+		frame: frame{kind: frameRequest, code: step.method.ID, payload: payload},
+	})
+}
 
 func (s *Server) handlePipelineFrame(
 	connCtx, callCtx context.Context,
@@ -622,12 +578,7 @@ func (s *Server) servePipeline(
 				Code:    ErrorDependencyFailed,
 				Message: fmt.Sprintf("dependency step %d failed", idx),
 			})
-			stats, err := f.writeResult(step.requestID, result.kind, result.code, result.payload)
-			result.observe(s, stats)
-			if err != nil {
-				s.reportWriteError(ctx, entry.info, err)
-			}
-			if err != nil || result.fatal {
+			if err := s.writeCallResult(ctx, f, step.requestID, entry.info, &result); err != nil || result.fatal {
 				conn.Close()
 			}
 			return
@@ -647,14 +598,10 @@ func (s *Server) servePipeline(
 			}
 		}
 
-		wirePayload := result.payload
 		if step.suppressResponse {
-			wirePayload = nil
+			result.payload = nil
 		}
-		stats, err := f.writeResult(step.requestID, frameResponse, 0, wirePayload)
-		result.observe(s, stats)
-		if err != nil {
-			s.reportWriteError(ctx, entry.info, err)
+		if err := s.writeCallResult(ctx, f, step.requestID, entry.info, &result); err != nil {
 			call.cancel()
 			conn.Close()
 			return
@@ -676,8 +623,6 @@ func (s *Server) servePipeline(
 		}
 	}
 }
-
-// Wire encoding, decoding, schema navigation, and request assembly.
 
 type pipelineStepSpec struct {
 	requestID        uint64
@@ -763,7 +708,7 @@ func encodePipelineOp(buf []byte, stepIdx int, op PipelineOp, lengthDepth int, m
 		if len(op.path) > maxPipelinePathDepth {
 			return nil, 0, fmt.Errorf("plug: pipeline step %d path depth %d exceeds maximum %d", stepIdx, len(op.path), maxPipelinePathDepth)
 		}
-		expectStr := canonicalTypeExpr(op.expect)
+		expectStr := plugimpl.CanonicalTypeExpr(op.expect)
 		if expectStr == "" {
 			return nil, 0, fmt.Errorf("plug: pipeline step %d splice has empty expected type", stepIdx)
 		}
@@ -817,10 +762,7 @@ func encodePipelineOp(buf []byte, stepIdx int, op PipelineOp, lengthDepth int, m
 }
 
 func decodePipelinePayload(payload []byte, maxSteps, maxOps uint32) ([]pipelineStepSpec, error) {
-	r := wireCursor{
-		data:  payload,
-		limit: len(payload),
-	}
+	r := wireCursor{data: payload}
 	stepCount, err := r.uvarint()
 	if err != nil {
 		return nil, fmt.Errorf("decode pipeline step count: %w", err)
@@ -831,7 +773,7 @@ func decodePipelinePayload(payload []byte, maxSteps, maxOps uint32) ([]pipelineS
 
 	var (
 		steps        = make([]pipelineStepSpec, int(stepCount))
-		seenIDs      = make(map[uint64]struct{}, int(stepCount))
+		seenIDs      = make(map[uint64]bool, int(stepCount))
 		remainingOps = uint64(maxOps)
 	)
 	for i := range steps {
@@ -847,7 +789,7 @@ func decodePipelinePayload(payload []byte, maxSteps, maxOps uint32) ([]pipelineS
 	return steps, nil
 }
 
-func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]struct{}, maxOps uint32, remainingOps *uint64) (pipelineStepSpec, error) {
+func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]bool, maxOps uint32, remainingOps *uint64) (pipelineStepSpec, error) {
 	reqID, err := r.uvarint()
 	if err != nil {
 		return pipelineStepSpec{}, fmt.Errorf("decode step %d request ID: %w", idx, err)
@@ -855,10 +797,10 @@ func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]struct{}, max
 	if reqID == 0 {
 		return pipelineStepSpec{}, fmt.Errorf("step %d uses reserved request ID zero", idx)
 	}
-	if _, dup := seenIDs[reqID]; dup {
+	if seenIDs[reqID] {
 		return pipelineStepSpec{}, fmt.Errorf("duplicate step request ID %d", reqID)
 	}
-	seenIDs[reqID] = struct{}{}
+	seenIDs[reqID] = true
 
 	methodBytes, err := r.take(4)
 	if err != nil {
@@ -889,7 +831,7 @@ func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]struct{}, max
 	var (
 		ops         = make([]PipelineOp, int(opCount))
 		deps        []int
-		seenDeps    map[int]struct{}
+		seenDeps    = make(map[int]bool)
 		lengthDepth int
 	)
 	for j := range ops {
@@ -898,14 +840,9 @@ func decodePipelineStep(r *wireCursor, idx int, seenIDs map[uint64]struct{}, max
 			return pipelineStepSpec{}, err
 		}
 		lengthDepth = nextDepth
-		if op.kind == opSplice {
-			if _, exists := seenDeps[op.step]; !exists {
-				if seenDeps == nil {
-					seenDeps = make(map[int]struct{})
-				}
-				seenDeps[op.step] = struct{}{}
-				deps = append(deps, op.step)
-			}
+		if op.kind == opSplice && !seenDeps[op.step] {
+			seenDeps[op.step] = true
+			deps = append(deps, op.step)
 		}
 		ops[j] = op
 	}
@@ -972,6 +909,18 @@ func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
 	if pathLen > maxPipelinePathDepth {
 		return PipelineOp{}, fmt.Errorf("step %d path depth %d exceeds maximum %d", stepIdx, pathLen, maxPipelinePathDepth)
 	}
+	readBytes := func(field string) ([]byte, error) {
+		n, err := r.u32()
+		if err != nil {
+			return nil, fmt.Errorf("decode step %d %s length: %w", stepIdx, field, err)
+		}
+		data, err := r.take(int(n))
+		if err != nil {
+			return nil, fmt.Errorf("decode step %d %s: %w", stepIdx, field, err)
+		}
+		return data, nil
+	}
+
 	var path []PathSegment
 	if pathLen > 0 {
 		path = make([]PathSegment, int(pathLen))
@@ -983,45 +932,33 @@ func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
 		}
 		switch pathSegKind(segByte) {
 		case pathField:
-			nameLen, err := r.u32()
+			name, err := readBytes("field name")
 			if err != nil {
-				return PipelineOp{}, fmt.Errorf("decode step %d field name length: %w", stepIdx, err)
+				return PipelineOp{}, err
 			}
-			nameBytes, err := r.take(int(nameLen))
-			if err != nil {
-				return PipelineOp{}, fmt.Errorf("decode step %d field name: %w", stepIdx, err)
-			}
-			if len(nameBytes) == 0 || !utf8.Valid(nameBytes) {
+			if len(name) == 0 || !utf8.Valid(name) {
 				return PipelineOp{}, fmt.Errorf("step %d field name is empty or invalid UTF-8", stepIdx)
 			}
-			path[k] = PathSegment{kind: pathField, name: string(nameBytes)}
+			path[k] = FieldPath(string(name))
 		case pathIndex:
 			idx, err := r.u32()
 			if err != nil {
 				return PipelineOp{}, fmt.Errorf("decode step %d index: %w", stepIdx, err)
 			}
-			path[k] = PathSegment{kind: pathIndex, index: idx}
+			path[k] = IndexPath(idx)
 		case pathMapKey:
-			keyLen, err := r.u32()
+			key, err := readBytes("map key")
 			if err != nil {
-				return PipelineOp{}, fmt.Errorf("decode step %d map key length: %w", stepIdx, err)
+				return PipelineOp{}, err
 			}
-			keyBytes, err := r.take(int(keyLen))
-			if err != nil {
-				return PipelineOp{}, fmt.Errorf("decode step %d map key: %w", stepIdx, err)
-			}
-			path[k] = PathSegment{kind: pathMapKey, key: keyBytes}
+			path[k] = PathSegment{kind: pathMapKey, key: key}
 		default:
 			return PipelineOp{}, fmt.Errorf("step %d has unknown path segment kind %d", stepIdx, segByte)
 		}
 	}
-	expectLen, err := r.u32()
+	expectBytes, err := readBytes("expected type")
 	if err != nil {
-		return PipelineOp{}, fmt.Errorf("decode step %d expected type length: %w", stepIdx, err)
-	}
-	expectBytes, err := r.take(int(expectLen))
-	if err != nil {
-		return PipelineOp{}, fmt.Errorf("decode step %d expected type: %w", stepIdx, err)
+		return PipelineOp{}, err
 	}
 	if !utf8.Valid(expectBytes) {
 		return PipelineOp{}, fmt.Errorf("step %d expected type is not UTF-8", stepIdx)
@@ -1036,55 +973,6 @@ func decodeSpliceOp(r *wireCursor, stepIdx int) (PipelineOp, error) {
 		path:   path,
 		expect: expectType,
 	}, nil
-}
-
-func canonicalTypeExpr(t TypeExpr) string {
-	var base string
-	switch t.Kind {
-	case TypeExprList:
-		if t.Element == nil {
-			return ""
-		}
-		elem := canonicalTypeExpr(*t.Element)
-		if elem == "" {
-			return ""
-		}
-		base = "list<" + elem + ">"
-	case TypeExprMap:
-		if t.Key == nil || t.Value == nil {
-			return ""
-		}
-		k := canonicalTypeExpr(*t.Key)
-		v := canonicalTypeExpr(*t.Value)
-		if k == "" || v == "" {
-			return ""
-		}
-		base = "map<" + k + "," + v + ">"
-	case TypeExprNamed:
-		if t.Name == "" {
-			return ""
-		}
-		base = t.Name
-		if len(t.TypeArgs) > 0 {
-			args := make([]string, len(t.TypeArgs))
-			for i, arg := range t.TypeArgs {
-				s := canonicalTypeExpr(arg)
-				if s == "" {
-					return ""
-				}
-				args[i] = s
-			}
-			base += "<" + strings.Join(args, ",") + ">"
-		}
-	case TypeExprPrimitive, TypeExprTypeParam:
-		base = t.Name
-	default:
-		return ""
-	}
-	if t.Optional {
-		return base + "?"
-	}
-	return base
 }
 
 func parseCanonicalTypeExpr(src string) (TypeExpr, error) {
@@ -1300,7 +1188,6 @@ func extractWireValue(schema *Schema, typ TypeExpr, data []byte, path []PathSegm
 
 		r := wireCursor{
 			data:         cur,
-			limit:        len(cur),
 			elementsLeft: limits.MaxListElements,
 		}
 
@@ -1309,9 +1196,9 @@ func extractWireValue(schema *Schema, typ TypeExpr, data []byte, path []PathSegm
 		case pathField:
 			cur, curType, err = extractWireField(schema, &r, curType, seg.name)
 		case pathIndex:
-			cur, curType, err = extractWireIndex(schema, &r, curType, seg.index, limits.MaxListElements)
+			cur, curType, err = extractWireIndex(schema, &r, curType, seg.index)
 		case pathMapKey:
-			cur, curType, err = extractWireMapKey(schema, &r, curType, seg.key, limits.MaxListElements)
+			cur, curType, err = extractWireMapKey(schema, &r, curType, seg.key)
 		default:
 			return nil, TypeExpr{}, fmt.Errorf("invalid path segment kind %d", seg.kind)
 		}
@@ -1352,10 +1239,10 @@ func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name stri
 	if err != nil {
 		return nil, TypeExpr{}, fmt.Errorf("decode %s body length: %w", curType, err)
 	}
-	if int(bodyLen) > r.remaining() {
+	if uint64(bodyLen) > uint64(r.remaining()) {
 		return nil, TypeExpr{}, fmt.Errorf("decode %s body: %w", curType, io.ErrUnexpectedEOF)
 	}
-	r.limit = r.offset + int(bodyLen)
+	r.data = r.data[:r.offset+int(bodyLen)]
 
 	fields := plugimpl.SubstituteFields(ctor.Fields, plugimpl.TypeParamEnv(t, curType.TypeArgs))
 	targetIdx := slices.IndexFunc(fields, func(f Field) bool { return f.Name == name })
@@ -1363,18 +1250,16 @@ func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name stri
 		return nil, TypeExpr{}, fmt.Errorf("%s has no field %q", curType, name)
 	}
 
-	omitted := false
-	for i := range targetIdx {
-		if fields[i].Type.Optional && r.remaining() == 0 {
-			omitted = true
-			break
+	targetField := fields[targetIdx]
+	for _, f := range fields[:targetIdx] {
+		if f.Type.Optional && r.remaining() == 0 {
+			return []byte{0}, targetField.Type, nil
 		}
-		if err := skipWireValue(schema, r, fields[i].Type, 0); err != nil {
-			return nil, TypeExpr{}, fmt.Errorf("skip %s.%s: %w", curType, fields[i].Name, err)
+		if err := skipWireValue(schema, r, f.Type, 0); err != nil {
+			return nil, TypeExpr{}, fmt.Errorf("skip %s.%s: %w", curType, f.Name, err)
 		}
 	}
-	targetField := fields[targetIdx]
-	if omitted || (targetField.Type.Optional && r.remaining() == 0) {
+	if targetField.Type.Optional && r.remaining() == 0 {
 		return []byte{0}, targetField.Type, nil
 	}
 	start := r.offset
@@ -1384,7 +1269,7 @@ func extractWireField(schema *Schema, r *wireCursor, curType TypeExpr, name stri
 	return r.data[start:r.offset], targetField.Type, nil
 }
 
-func extractWireIndex(schema *Schema, r *wireCursor, curType TypeExpr, index, maxListElements uint32) ([]byte, TypeExpr, error) {
+func extractWireIndex(schema *Schema, r *wireCursor, curType TypeExpr, index uint32) ([]byte, TypeExpr, error) {
 	if curType.Kind != TypeExprList || curType.Element == nil {
 		return nil, TypeExpr{}, fmt.Errorf("cannot index %s", curType)
 	}
@@ -1393,7 +1278,7 @@ func extractWireIndex(schema *Schema, r *wireCursor, curType TypeExpr, index, ma
 		return nil, TypeExpr{}, fmt.Errorf("decode list length: %w", err)
 	}
 	if count > r.elementsLeft {
-		return nil, TypeExpr{}, fmt.Errorf("list has %d elements; maximum is %d", count, maxListElements)
+		return nil, TypeExpr{}, fmt.Errorf("list has %d elements; maximum is %d", count, r.elementsLeft)
 	}
 	r.elementsLeft -= count
 	if index >= count {
@@ -1412,7 +1297,7 @@ func extractWireIndex(schema *Schema, r *wireCursor, curType TypeExpr, index, ma
 	return r.data[start:r.offset], elemType, nil
 }
 
-func extractWireMapKey(schema *Schema, r *wireCursor, curType TypeExpr, key []byte, maxListElements uint32) ([]byte, TypeExpr, error) {
+func extractWireMapKey(schema *Schema, r *wireCursor, curType TypeExpr, key []byte) ([]byte, TypeExpr, error) {
 	if curType.Kind != TypeExprMap || curType.Key == nil || curType.Value == nil {
 		return nil, TypeExpr{}, fmt.Errorf("cannot index %s", curType)
 	}
@@ -1421,7 +1306,7 @@ func extractWireMapKey(schema *Schema, r *wireCursor, curType TypeExpr, key []by
 		return nil, TypeExpr{}, fmt.Errorf("decode map length: %w", err)
 	}
 	if count > r.elementsLeft {
-		return nil, TypeExpr{}, fmt.Errorf("map has %d entries; maximum is %d", count, maxListElements)
+		return nil, TypeExpr{}, fmt.Errorf("map has %d entries; maximum is %d", count, r.elementsLeft)
 	}
 	r.elementsLeft -= count
 	keyType, valType := *curType.Key, *curType.Value
@@ -1484,12 +1369,7 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 			_, err := r.take(8)
 			return err
 		case "string", "bytes":
-			n, err := r.u32()
-			if err != nil {
-				return err
-			}
-			_, err = r.take(int(n))
-			return err
+			return r.skipBytes()
 		case "time":
 			if _, err := r.varint(); err != nil {
 				return err
@@ -1546,23 +1426,13 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 		switch t.Kind {
 		case TypeNewtype:
 			return skipWireValue(schema, r, plugimpl.PrimitiveType(t.Underlying), depth+1)
-		case TypeRecord:
-			size, err := r.u32()
-			if err != nil {
-				return err
+		case TypeRecord, TypeSum:
+			if t.Kind == TypeSum {
+				if _, err := r.take(4); err != nil {
+					return err
+				}
 			}
-			_, err = r.take(int(size))
-			return err
-		case TypeSum:
-			if _, err := r.take(4); err != nil {
-				return err
-			}
-			size, err := r.u32()
-			if err != nil {
-				return err
-			}
-			_, err = r.take(int(size))
-			return err
+			return r.skipBytes()
 		default:
 			return fmt.Errorf("unsupported schema type kind %v", t.Kind)
 		}
@@ -1574,14 +1444,13 @@ func skipWireValue(schema *Schema, r *wireCursor, typ TypeExpr, depth int) error
 type wireCursor struct {
 	data         []byte
 	offset       int
-	limit        int
 	elementsLeft uint32
 }
 
-func (c *wireCursor) remaining() int { return c.limit - c.offset }
+func (c *wireCursor) remaining() int { return len(c.data) - c.offset }
 
 func (c *wireCursor) readByte() (byte, error) {
-	if c.offset >= c.limit {
+	if c.remaining() == 0 {
 		return 0, io.ErrUnexpectedEOF
 	}
 	b := c.data[c.offset]
@@ -1590,7 +1459,7 @@ func (c *wireCursor) readByte() (byte, error) {
 }
 
 func (c *wireCursor) take(n int) ([]byte, error) {
-	if n < 0 || n > c.limit-c.offset {
+	if n < 0 || n > c.remaining() {
 		return nil, io.ErrUnexpectedEOF
 	}
 	v := c.data[c.offset : c.offset+n]
@@ -1598,8 +1467,17 @@ func (c *wireCursor) take(n int) ([]byte, error) {
 	return v, nil
 }
 
+func (c *wireCursor) skipBytes() error {
+	n, err := c.u32()
+	if err != nil {
+		return err
+	}
+	_, err = c.take(int(n))
+	return err
+}
+
 func (c *wireCursor) uvarint() (uint64, error) {
-	v, n := binary.Uvarint(c.data[c.offset:c.limit])
+	v, n := binary.Uvarint(c.data[c.offset:])
 	if n == 0 {
 		return 0, io.ErrUnexpectedEOF
 	}
@@ -1611,7 +1489,7 @@ func (c *wireCursor) uvarint() (uint64, error) {
 }
 
 func (c *wireCursor) varint() (int64, error) {
-	v, n := binary.Varint(c.data[c.offset:c.limit])
+	v, n := binary.Varint(c.data[c.offset:])
 	if n == 0 {
 		return 0, io.ErrUnexpectedEOF
 	}

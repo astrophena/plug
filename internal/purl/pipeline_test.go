@@ -152,7 +152,6 @@ u.name
 	testutil.AssertEqual(t, calls.count(), 2)
 	testutil.AssertEqual(t, calls.writes.Load(), int64(1))
 
-	// Subsequent reads of intermediate lazy bindings must hit the local cache with 0 network calls.
 	for expr, want := range map[string]string{
 		"users | count": "2",
 		"firstID":       "1",
@@ -181,7 +180,6 @@ func TestPurlShortCircuitAndErrors(t *testing.T) {
 		}
 		testutil.AssertEqual(t, calls.count(), 0)
 
-		// find stops at the first matching item.
 		v, err := evaluate(t, s, `[1, 2, 3] | find(id => greeter.getUser(id: id).id == 1)`)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +207,6 @@ follow
 		testutil.AssertEqual(t, calls.count(), 1)
 		testutil.AssertEqual(t, calls.writes.Load(), int64(1))
 
-		// Both bindings cached the NotFound error without retrying.
 		for _, name := range []string{"missing", "follow"} {
 			_, err := evaluate(t, s, name)
 			if _, ok := errors.AsType[*appError](err); !ok {
@@ -229,10 +226,8 @@ u
 		if err == nil || !strings.Contains(err.Error(), "list index out of range") {
 			t.Fatalf("err = %v; want list index out of range", err)
 		}
-		// Only listUsers ran; getUser was skipped because index 99 failed on the server.
 		testutil.AssertEqual(t, calls.count(), 1)
 
-		// Upstream users was cached; session remains usable.
 		v, err := evaluate(t, s, "users | count")
 		if err != nil || format(v, 0) != "2" {
 			t.Fatalf("users | count = (%v, %v)", v, err)
@@ -256,7 +251,6 @@ func TestPurlPipelineChunking(t *testing.T) {
 	}
 	testutil.AssertEqual(t, format(v, 0), `[1, 2, 3, 4, 5]`)
 	testutil.AssertEqual(t, calls.count(), 5)
-	// 5 items with MaxPipelineSteps=2 -> 3 batches (2 + 2 + 1).
 	testutil.AssertEqual(t, calls.writes.Load(), int64(3))
 }
 
@@ -274,7 +268,6 @@ first.name
 	}
 	testutil.AssertEqual(t, format(v, 0), `"Alice"`)
 	testutil.AssertEqual(t, calls.count(), 2)
-	// Sequential fallback uses 2 separate requests.
 	testutil.AssertEqual(t, calls.writes.Load(), int64(2))
 }
 
@@ -338,7 +331,6 @@ let okUser = greeter.getUser(id: 1)
 		testutil.AssertEqual(t, calls.count(), 2)
 		testutil.AssertEqual(t, calls.writes.Load(), int64(1))
 
-		// Both bindings were cached from the single pipeline batch (0 additional calls).
 		v, err := evaluate(t, s, "okUser.name")
 		if err != nil {
 			t.Fatal(err)
@@ -360,13 +352,11 @@ func TestPurlTracer(t *testing.T) {
 			t.Fatalf(":trace = (%q, %v, %v), trace=%v", out, quit, err, s.trace)
 		}
 
-		// Local expression produces no trace output.
 		if _, err := evaluate(t, s, "1 + 2"); err != nil {
 			t.Fatal(err)
 		}
 		testutil.AssertEqual(t, formatTrace(s.lastTrace, false), "")
 
-		// Anonymous nested call shows 1 request, 2 pipelined calls, 1 suppressed, 1 RTT saved, and dependency arrow.
 		if _, err := evaluate(t, s, `greeter.getUser(id: greeter.listUsers(limit: 2)[0].id)`); err != nil {
 			t.Fatal(err)
 		}

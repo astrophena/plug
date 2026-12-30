@@ -34,45 +34,22 @@ func (g *goGenerator) writeJSON() {
 			paramArgs = g.goTypeParamArgs(typ)
 		)
 		for _, c := range ctors {
-			variant := names.Go(c.Name)
+			variant := names.Go(c.Name) + paramArgs
 			g.line("// MarshalJSON includes the Plug constructor name in the type field.")
 			if len(c.Fields) == 0 {
 				encoded := fmt.Sprintf(`{"type":%s}`, strconv.Quote(c.Name))
-				g.line("func (v %s%s) MarshalJSON() ([]byte, error) { return []byte(%q), nil }", variant, paramArgs, encoded)
+				g.line("func (v %s) MarshalJSON() ([]byte, error) { return []byte(%q), nil }", variant, encoded)
 				g.line("")
 				continue
 			}
-			if len(typ.TypeParams) == 0 {
-				g.line("func (v %s) MarshalJSON() ([]byte, error) {", variant)
-				g.line("\ttype fields %s", variant)
-				g.line("\treturn json.Marshal(struct {")
-				g.line("\t\tConstructor string `json:\"type\"`")
-				g.line("\t\tfields")
-				g.line("\t}{")
-				g.line("\t\tConstructor: %s,", strconv.Quote(c.Name))
-				g.line("\t\tfields: fields(v),")
-				g.line("\t})")
-				g.line("}")
-				g.line("")
-				continue
-			}
-			g.line("func (v %s%s) MarshalJSON() ([]byte, error) {", variant, paramArgs)
+			g.line("func (v %s) MarshalJSON() ([]byte, error) {", variant)
+			g.line("\ttype fields %s", variant)
 			g.line("\treturn json.Marshal(struct {")
 			g.line("\t\tConstructor string `json:\"type\"`")
-			for _, f := range c.Fields {
-				tag := "`json:\"" + f.Name
-				if f.Type.Optional {
-					tag += ",omitzero"
-				}
-				tag += "\"`"
-				g.line("\t\t%s %s %s", names.Go(f.Name), g.goType(f.Type), tag)
-			}
+			g.line("\t\tfields")
 			g.line("\t}{")
 			g.line("\t\tConstructor: %s,", strconv.Quote(c.Name))
-			for _, f := range c.Fields {
-				fn := names.Go(f.Name)
-				g.line("\t\t%s: v.%s,", fn, fn)
-			}
+			g.line("\t\tfields: fields(v),")
 			g.line("\t})")
 			g.line("}")
 			g.line("")
@@ -99,11 +76,7 @@ func (g *goGenerator) writeJSON() {
 			g.line("")
 		}
 
-		if len(typ.TypeParams) == 0 {
-			g.writeSumJSONDecode(name, goName, ctors)
-		} else {
-			g.writeGenericSumJSONDecode(typ, goName, ctors)
-		}
+		g.writeSumJSONDecode(typ, goName)
 	}
 
 	for _, name := range g.groupNames {
@@ -128,6 +101,7 @@ func (g *goGenerator) writeJSON() {
 }
 
 func (g *goGenerator) writeGenericJSONHelpers() {
+	var opts string
 	if g.hasNonGenericSums() {
 		g.line("var sumUnmarshalers = json.JoinUnmarshalers(")
 		for _, name := range g.groupNames {
@@ -146,20 +120,12 @@ func (g *goGenerator) writeGenericJSONHelpers() {
 		}
 		g.line(")")
 		g.line("")
-		g.line("func decodeJSONValue[T any](data []byte) (T, error) {")
-		g.line("\tvar v T")
-		g.line("\tif err := json.Unmarshal(data, &v, json.WithUnmarshalers(sumUnmarshalers)); err != nil {")
-		g.line("\t\treturn v, err")
-		g.line("\t}")
-		g.line("\treturn v, nil")
-		g.line("}")
-		g.line("")
-		return
+		opts = ", json.WithUnmarshalers(sumUnmarshalers)"
 	}
 
 	g.line("func decodeJSONValue[T any](data []byte) (T, error) {")
 	g.line("\tvar v T")
-	g.line("\tif err := json.Unmarshal(data, &v); err != nil {")
+	g.line("\tif err := json.Unmarshal(data, &v%s); err != nil {", opts)
 	g.line("\t\treturn v, err")
 	g.line("\t}")
 	g.line("\treturn v, nil")
@@ -176,47 +142,13 @@ func (g *goGenerator) jsonDecodeParams(typ plug.Type) string {
 	return strings.Join(parts, ", ")
 }
 
-func (g *goGenerator) writeSumJSONDecode(name, goName string, ctors []plug.Constructor) {
-	unknown := "Unknown" + goName
-	g.line("func decode%sJSON(data []byte) (%s, error) {", goName, goName)
-	g.line("\tvar header struct {")
-	g.line("\t\tConstructor string `json:\"type\"`")
-	g.line("\t}")
-	g.line("\tif err := json.Unmarshal(data, &header); err != nil {")
-	g.line("\t\treturn nil, err")
-	g.line("\t}")
-	g.line("\tif header.Constructor == \"\" {")
-	g.line("\t\treturn nil, fmt.Errorf(%q)", name+" constructor type is required")
-	g.line("\t}")
-	g.line("\tvar v %s", goName)
-	g.line("\tswitch header.Constructor {")
-	for _, c := range ctors {
-		variant := names.Go(c.Name)
-		g.line("\tcase %s:", strconv.Quote(c.Name))
-		g.line("\t\tv = new(%s)", variant)
+func (g *goGenerator) writeSumJSONDecode(typ plug.Type, goName string) {
+	args := g.goTypeParamArgs(typ)
+	params := ""
+	if args != "" {
+		params = ", " + g.jsonDecodeParams(typ)
 	}
-	g.line("\tdefault:")
-	if g.native {
-		g.line("\t\treturn nil, fmt.Errorf(%q, header.Constructor)", "unknown "+name+" constructor %q")
-	} else {
-		g.line("\t\treturn &%s{Constructor: header.Constructor, Payload: jsontext.Value(data).Clone()}, nil", unknown)
-	}
-	g.line("\t}")
-	g.line("\tif err := json.Unmarshal(data, v); err != nil {")
-	g.line("\t\treturn nil, err")
-	g.line("\t}")
-	g.line("\treturn v, nil")
-	g.line("}")
-	g.line("")
-}
-
-func (g *goGenerator) writeGenericSumJSONDecode(typ plug.Type, goName string, ctors []plug.Constructor) {
-	var (
-		paramDecl = g.goTypeParamDecl(typ)
-		paramArgs = g.goTypeParamArgs(typ)
-		unknown   = "Unknown" + goName + paramArgs
-	)
-	g.line("func decode%sJSON%s(data []byte, %s) (%s%s, error) {", goName, paramDecl, g.jsonDecodeParams(typ), goName, paramArgs)
+	g.line("func decode%sJSON%s(data []byte%s) (%s%s, error) {", goName, g.goTypeParamDecl(typ), params, goName, args)
 	g.line("\tvar header struct {")
 	g.line("\t\tConstructor string `json:\"type\"`")
 	g.line("\t}")
@@ -226,13 +158,20 @@ func (g *goGenerator) writeGenericSumJSONDecode(typ plug.Type, goName string, ct
 	g.line("\tif header.Constructor == \"\" {")
 	g.line("\t\treturn nil, fmt.Errorf(%q)", typ.Name+" constructor type is required")
 	g.line("\t}")
+	if args == "" {
+		g.line("\tvar v %s", goName)
+	}
 	g.line("\tswitch header.Constructor {")
-	for _, c := range ctors {
-		variant := names.Go(c.Name) + paramArgs
-		g.line("\tcase %s:", strconv.Quote(c.Name))
+	for _, c := range typ.Constructors {
+		variant := names.Go(c.Name) + args
+		g.line("\tcase %q:", c.Name)
+		if args == "" {
+			g.line("\t\tv = new(%s)", variant)
+			continue
+		}
 		g.line("\t\tvar v %s", variant)
 		if len(c.Fields) > 0 {
-			g.writeDecodeStructFields("\t\t", "data", "v", "nil, ", c.Fields)
+			g.writeDecodeStructFields("\t\t", "nil, ", c.Fields)
 		}
 		g.line("\t\treturn &v, nil")
 	}
@@ -240,9 +179,15 @@ func (g *goGenerator) writeGenericSumJSONDecode(typ plug.Type, goName string, ct
 	if g.native {
 		g.line("\t\treturn nil, fmt.Errorf(%q, header.Constructor)", "unknown "+typ.Name+" constructor %q")
 	} else {
-		g.line("\t\treturn &%s{Constructor: header.Constructor, Payload: jsontext.Value(data).Clone()}, nil", unknown)
+		g.line("\t\treturn &Unknown%s%s{Constructor: header.Constructor, Payload: jsontext.Value(data).Clone()}, nil", goName, args)
 	}
 	g.line("\t}")
+	if args == "" {
+		g.line("\tif err := json.Unmarshal(data, v); err != nil {")
+		g.line("\t\treturn nil, err")
+		g.line("\t}")
+		g.line("\treturn v, nil")
+	}
 	g.line("}")
 	g.line("")
 }
@@ -257,7 +202,7 @@ func (g *goGenerator) writeGenericRecordJSONDecode(typ plug.Type, c plug.Constru
 	g.line("func decode%sJSON%s(data []byte, %s) (%s, error) {", goName, paramDecl, g.jsonDecodeParams(typ), fullType)
 	g.line("\tvar v %s", fullType)
 	if len(c.Fields) > 0 {
-		g.writeDecodeStructFields("\t", "data", "v", "v, ", c.Fields)
+		g.writeDecodeStructFields("\t", "v, ", c.Fields)
 	}
 	g.line("\treturn v, nil")
 	g.line("}")
@@ -279,38 +224,32 @@ func (g *goGenerator) writeGenericRecordJSONDecode(typ plug.Type, c plug.Constru
 	g.line("")
 }
 
-func (g *goGenerator) writeDecodeStructFields(indent, dataVar, targetVar, errorPrefix string, fields []plug.Field) {
+func (g *goGenerator) writeDecodeStructFields(indent, errorPrefix string, fields []plug.Field) {
 	g.line("%svar raw struct {", indent)
 	for _, f := range fields {
 		typ := g.goType(f.Type)
-		if g.typeContainsSum(f.Type) {
+		if g.needsCustomDecoder(f.Type) {
 			typ = "jsontext.Value"
 		}
 		g.line("%s\t%s %s `json:%s`", indent, names.Go(f.Name), typ, strconv.Quote(f.Name))
 	}
 	g.line("%s}", indent)
-	g.line("%sif err := json.Unmarshal(%s, &raw); err != nil {", indent, dataVar)
+	g.line("%sif err := json.Unmarshal(data, &raw); err != nil {", indent)
 	g.line("%s\treturn %serr", indent, errorPrefix)
 	g.line("%s}", indent)
 
 	var counter int
 	for _, f := range fields {
 		var (
-			target = targetVar + "." + names.Go(f.Name)
+			target = "v." + names.Go(f.Name)
 			raw    = "raw." + names.Go(f.Name)
 		)
-		if g.typeContainsSum(f.Type) {
+		if g.needsCustomDecoder(f.Type) {
 			g.writeJSONDecode(f.Type, target, raw, indent, "field "+f.Name, errorPrefix, &counter)
 		} else {
 			g.line("%s%s = %s", indent, target, raw)
 		}
 	}
-}
-
-func (g *generator) hasHTTPFields() bool {
-	return slices.ContainsFunc(g.methods, func(m plug.Method) bool {
-		return len(m.HTTP) > 0 && len(m.Fields) > 0
-	})
 }
 
 func (g *goGenerator) writeHTTPFields(name string, fields []plug.Field) {
@@ -324,34 +263,34 @@ func (g *goGenerator) writeHTTPFields(name string, fields []plug.Field) {
 	g.line("")
 }
 
-func (g *generator) hasSumFields() bool {
+func (g *generator) needsJSONText() bool {
 	for _, c := range g.constructors {
-		if g.fieldsContainSum(c.Fields) {
+		if g.fieldsNeedDecoder(c.Fields) {
 			return true
 		}
 	}
-	for _, method := range g.methods {
-		if g.fieldsContainSum(method.Fields) {
+	for _, m := range g.methods {
+		if len(m.HTTP) > 0 && len(m.Fields) > 0 || g.fieldsNeedDecoder(m.Fields) {
 			return true
 		}
 	}
 	return false
 }
 
-func (g *goGenerator) fieldsContainSum(fields []plug.Field) bool {
+func (g *goGenerator) fieldsNeedDecoder(fields []plug.Field) bool {
 	return slices.ContainsFunc(fields, func(field plug.Field) bool {
-		return g.typeContainsSum(field.Type)
+		return g.needsCustomDecoder(field.Type)
 	})
 }
 
 func (g *goGenerator) writeJSONUnmarshal(name string, fields []plug.Field) {
-	if !g.fieldsContainSum(fields) {
+	if !g.fieldsNeedDecoder(fields) {
 		return
 	}
 
 	g.line("// UnmarshalJSON decodes sum fields using the type discriminator.")
 	g.line("func (v *%s) UnmarshalJSON(data []byte) error {", name)
-	g.writeDecodeStructFields("\t", "data", "v", "", fields)
+	g.writeDecodeStructFields("\t", "", fields)
 	g.line("\treturn nil")
 	g.line("}")
 	g.line("")
@@ -394,7 +333,7 @@ func (g *goGenerator) writeJSONDecode(ref plug.TypeExpr, target, raw, indent, la
 		return
 	}
 
-	if ref.Kind == plug.TypeExprMap && g.typeContainsSum(*ref.Value) {
+	if ref.Kind == plug.TypeExprMap && g.needsCustomDecoder(*ref.Value) {
 		*counter++
 		var (
 			items = fmt.Sprintf("items%d", *counter)
@@ -415,54 +354,37 @@ func (g *goGenerator) writeJSONDecode(ref plug.TypeExpr, target, raw, indent, la
 		return
 	}
 
-	if ref.Kind == plug.TypeExprTypeParam {
-		*counter++
-		decoded := fmt.Sprintf("decoded%d", *counter)
-		g.line("%s%s, err := decode%s(%s)", indent, decoded, names.Go(ref.Name), raw)
-		g.line("%sif err != nil {", indent)
-		g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode "+label+": %w")
-		g.line("%s}", indent)
-		g.line("%s%s = %s", indent, target, decoded)
-		return
-	}
-
-	if ref.Kind == plug.TypeExprNamed && len(ref.TypeArgs) > 0 {
-		argFuncs := make([]string, len(ref.TypeArgs))
-		for i, arg := range ref.TypeArgs {
-			argFuncs[i] = g.writeJSONArgDecoder(arg, indent, label, counter)
+	var decoder string
+	args := []string{raw}
+	switch {
+	case ref.Kind == plug.TypeExprTypeParam:
+		decoder = "decode" + names.Go(ref.Name)
+	case ref.Kind == plug.TypeExprNamed && (len(ref.TypeArgs) > 0 || g.isSum(ref.Name)):
+		decoder = "decode" + names.Go(ref.Name) + "JSON"
+		for _, arg := range ref.TypeArgs {
+			args = append(args, g.writeJSONArgDecoder(arg, indent, label, counter))
 		}
-		*counter++
-		decoded := fmt.Sprintf("decoded%d", *counter)
-		g.line("%s%s, err := decode%sJSON(%s, %s)", indent, decoded, names.Go(ref.Name), raw, strings.Join(argFuncs, ", "))
-		g.line("%sif err != nil {", indent)
+	default:
+		g.line("%sif err := json.Unmarshal(%s, &%s); err != nil {", indent, raw, target)
 		g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode "+label+": %w")
 		g.line("%s}", indent)
-		g.line("%s%s = %s", indent, target, decoded)
 		return
 	}
 
-	if ref.Kind == plug.TypeExprNamed && g.isSum(ref.Name) {
-		*counter++
-		decoded := fmt.Sprintf("decoded%d", *counter)
-
-		g.line("%s%s, err := decode%sJSON(%s)", indent, decoded, names.Go(ref.Name), raw)
-		g.line("%sif err != nil {", indent)
-		g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode "+label+": %w")
-		g.line("%s}", indent)
-		g.line("%s%s = %s", indent, target, decoded)
-		return
-	}
-
-	g.line("%sif err := json.Unmarshal(%s, &%s); err != nil {", indent, raw, target)
+	*counter++
+	decoded := fmt.Sprintf("decoded%d", *counter)
+	g.line("%s%s, err := %s(%s)", indent, decoded, decoder, strings.Join(args, ", "))
+	g.line("%sif err != nil {", indent)
 	g.line("%s\treturn %sfmt.Errorf(%q, err)", indent, errorPrefix, "decode "+label+": %w")
 	g.line("%s}", indent)
+	g.line("%s%s = %s", indent, target, decoded)
 }
 
 func (g *goGenerator) writeJSONArgDecoder(arg plug.TypeExpr, indent, label string, counter *int) string {
 	if arg.Kind == plug.TypeExprTypeParam && !arg.Optional {
 		return "decode" + names.Go(arg.Name)
 	}
-	if !g.typeContainsSum(arg) {
+	if !g.needsCustomDecoder(arg) {
 		return "decodeJSONValue[" + g.goType(arg) + "]"
 	}
 	if arg.Kind == plug.TypeExprNamed && !arg.Optional && g.isSum(arg.Name) && len(arg.TypeArgs) == 0 {

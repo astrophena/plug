@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"go.astrophena.name/plug"
 )
 
 // ParseFile reads, resolves imports, and validates the Plug schema at path.
@@ -25,11 +27,11 @@ func ParseWithLoader(path string, read func(string) ([]byte, error)) (*Schema, e
 }
 
 func joinOSPath(base, rel string) string {
-	return filepath.Clean(filepath.Join(filepath.Dir(base), filepath.FromSlash(rel)))
+	return filepath.Join(filepath.Dir(base), filepath.FromSlash(rel))
 }
 
 func joinSlashPath(base, rel string) string {
-	return pathpkg.Clean(pathpkg.Join(pathpkg.Dir(base), rel))
+	return pathpkg.Join(pathpkg.Dir(base), rel)
 }
 
 func parseWithResolver(
@@ -75,9 +77,6 @@ func (l *loader) load(file string, stack []string) (*Schema, error) {
 		s.uses = nil
 	}
 	if err := validate(s); err != nil {
-		return nil, err
-	}
-	if err := assignIDs(s); err != nil {
 		return nil, err
 	}
 	l.cache[file] = s
@@ -135,13 +134,11 @@ func (l *loader) resolveUses(s *Schema, file string, stack []string) error {
 
 		var importType func(name string, visited map[string]bool)
 		importDeps := func(c constructor, visited map[string]bool) {
-			params := paramSet(c.typeParams)
 			for _, f := range c.fields {
-				walkTypeRefNames(f.typ, func(dep string) {
-					if isPrimitive(dep) || params[dep] {
-						return
+				walkType(&f.typ, func(t *plug.TypeExpr) {
+					if t.Kind == plug.TypeExprNamed {
+						importType(t.Name, visited)
 					}
-					importType(dep, visited)
 				})
 			}
 		}
@@ -251,22 +248,4 @@ func indexTarget(s *Schema) targetIndex {
 		idx.permissions[p.name] = true
 	}
 	return idx
-}
-
-func walkTypeRefNames(ref typeRef, fn func(string)) {
-	if ref.element != nil {
-		walkTypeRefNames(*ref.element, fn)
-		return
-	}
-	if ref.key != nil && ref.value != nil {
-		walkTypeRefNames(*ref.key, fn)
-		walkTypeRefNames(*ref.value, fn)
-		return
-	}
-	if ref.name != "" {
-		fn(ref.name)
-	}
-	for _, arg := range ref.args {
-		walkTypeRefNames(arg, fn)
-	}
 }

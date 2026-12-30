@@ -574,14 +574,18 @@ func (s *Server) serveCall(
 		})
 		return
 	}
+	if err := s.writeCallResult(ctx, f, id, entry.info, &result); err != nil || result.fatal {
+		conn.Close()
+	}
+}
+
+func (s *Server) writeCallResult(ctx context.Context, f *framer, id uint64, method Method, result *callResult) error {
 	stats, err := f.writeResult(id, result.kind, result.code, result.payload)
 	result.observe(s, stats)
 	if err != nil {
-		s.reportWriteError(ctx, entry.info, err)
+		s.reportWriteError(ctx, method, err)
 	}
-	if err != nil || result.fatal {
-		conn.Close()
-	}
+	return err
 }
 
 func (s *Server) reportWriteError(ctx context.Context, method Method, err error) {

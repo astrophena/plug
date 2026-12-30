@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"go.astrophena.name/plug"
 )
 
 // IncompatibleError reports breaking schema changes.
@@ -132,7 +134,7 @@ func CheckCompatibility(older, newer *Schema) error {
 	return &IncompatibleError{Changes: changes}
 }
 
-func errorTypeName(ref *typeRef) string {
+func errorTypeName(ref *plug.TypeExpr) string {
 	if ref == nil {
 		return ""
 	}
@@ -151,7 +153,7 @@ func incompatibleFields(owner string, older, newer []field) []string {
 		}
 	}
 	for _, f := range newer[len(older):] {
-		if !f.typ.optional {
+		if !f.typ.Optional {
 			changes = append(changes, fmt.Sprintf("added required field %s to %s", f.name, owner))
 		}
 	}

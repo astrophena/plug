@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"go.astrophena.name/plug/plugimpl"
 )
 
 // IDs use required fields.
@@ -36,10 +38,10 @@ func methodText(m method, full bool) string {
 	b.WriteString(m.name)
 	writeFields(&b, m.fields, full)
 	b.WriteString(" -> ")
-	b.WriteString(m.response.canonical())
+	b.WriteString(plugimpl.CanonicalTypeExpr(m.response))
 	if m.errorType != nil {
 		b.WriteString(" throws ")
-		b.WriteString(m.errorType.canonical())
+		b.WriteString(plugimpl.CanonicalTypeExpr(*m.errorType))
 	}
 	if !full {
 		return b.String()
@@ -62,13 +64,13 @@ func methodText(m method, full bool) string {
 
 func writeFields(b *strings.Builder, fields []field, full bool) {
 	for _, f := range fields {
-		if f.typ.optional && !full {
+		if f.typ.Optional && !full {
 			break
 		}
 		b.WriteByte(' ')
 		b.WriteString(f.name)
 		b.WriteByte(':')
-		b.WriteString(f.typ.canonical())
+		b.WriteString(plugimpl.CanonicalTypeExpr(f.typ))
 	}
 }
 

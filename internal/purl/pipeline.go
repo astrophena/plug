@@ -62,7 +62,6 @@ func (p *promise) wirePath() []plug.PathSegment {
 }
 
 type planStep struct {
-	method       string
 	pos          scanner.Position
 	rpc          plugimpl.RPC[value, value]
 	req          *record // Concrete request for a single-step batch.
@@ -150,7 +149,7 @@ func markBatchWanted(batch *planBatch, v value) {
 	}
 }
 
-// resolve flushes any pending promises needed by v and materializes concrete values.
+// resolve runs pending calls before a local operation needs their values.
 func (s *session) resolve(ctx context.Context, v value) (value, error) {
 	if !containsPromise(v) {
 		return v, nil
@@ -163,7 +162,6 @@ func (s *session) resolve(ctx context.Context, v value) (value, error) {
 	return materializeValue(v)
 }
 
-// resolveAll flushes any pending promises referenced across vs in one round trip.
 func (s *session) resolveAll(ctx context.Context, vs []value) ([]value, error) {
 	if !slices.ContainsFunc(vs, containsPromise) {
 		return vs, nil
@@ -188,7 +186,7 @@ func materializeValues(vs []value) ([]value, error) {
 	return out, nil
 }
 
-// finish flushes the final statement batch, suppressing unreferenced intermediate responses.
+// finish requests only the results needed by the statement or a binding.
 func (p *pipelinePlan) finish(ctx context.Context, v value) (value, error) {
 	if len(p.batch.steps) > 0 {
 		markBatchWanted(p.batch, v)
@@ -229,7 +227,7 @@ func (p *pipelinePlan) runBatch(ctx context.Context, batch *planBatch) error {
 
 	if len(batch.steps) == 1 && batch.steps[0].req != nil {
 		step := batch.steps[0]
-		v, err := p.s.call(ctx, &step.rpc, step.req, step.method)
+		v, err := p.s.call(ctx, step.rpc, step.req)
 		step.result = v
 		step.err = wrapStepPos(step.pos, err)
 		if err != nil && isConnectionOrCancelErr(ctx, step.err) {
@@ -300,13 +298,14 @@ func wrapStepPos(pos scanner.Position, err error) error {
 }
 
 func isConnectionOrCancelErr(ctx context.Context, err error) bool {
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
-	return errors.Is(err, plug.ErrClientClosed)
+	return ctx.Err() != nil || errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, plug.ErrClientClosed)
 }
 
 func materializeValue(v value) (value, error) {
+	if !containsPromise(v) {
+		return v, nil
+	}
 	switch x := v.data.(type) {
 	case *promise:
 		if !x.batch.done {
@@ -345,18 +344,12 @@ func materializeValue(v value) (value, error) {
 		}
 		return res, nil
 	case []value:
-		if !containsPromise(v) {
-			return v, nil
-		}
 		out, err := materializeValues(x)
 		if err != nil {
 			return value{}, err
 		}
 		return value{data: out, typ: v.typ}, nil
 	case *record:
-		if !containsPromise(v) {
-			return v, nil
-		}
 		out := &record{
 			ctor:   x.ctor,
 			fields: make([]field, len(x.fields)),
@@ -370,9 +363,6 @@ func materializeValue(v value) (value, error) {
 		}
 		return value{data: out, typ: v.typ}, nil
 	case *mapValue:
-		if !containsPromise(v) {
-			return v, nil
-		}
 		out := &mapValue{
 			entries: make([]mapEntry, 0, len(x.entries)),
 		}
@@ -505,7 +495,7 @@ func (s *session) indexPromise(ctx context.Context, p *promise, typ *plug.TypeEx
 	}
 }
 
-// planCall compiles a method call with possibly promised arguments into the active pipeline batch.
+// planCall adds a call to the current batch.
 func (s *session) planCall(ctx context.Context, info plug.Method, rpc plugimpl.RPC[value, value], args []value) (value, error) {
 	if uint64(len(s.plan.batch.steps)) >= uint64(s.client.Limits().MaxPipelineSteps) {
 		if err := s.plan.flush(ctx, true); err != nil {
@@ -534,12 +524,11 @@ func (s *session) planCall(ctx context.Context, info plug.Method, rpc plugimpl.R
 		directReq = r
 	}
 	s.plan.batch.steps = append(s.plan.batch.steps, &planStep{
-		method: info.Name,
-		pos:    s.callPos,
-		rpc:    rpc,
-		req:    directReq,
-		ops:    b.ops,
-		deps:   b.deps,
+		pos:  s.callPos,
+		rpc:  rpc,
+		req:  directReq,
+		ops:  b.ops,
+		deps: b.deps,
 	})
 
 	respType := info.Response

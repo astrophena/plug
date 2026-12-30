@@ -46,20 +46,20 @@ type binding struct {
 }
 
 type function struct {
-	name             string
-	params           []string
-	doc              string
-	fields           []plug.Field // Schema parameters: named arguments and optional defaults.
-	response         *plug.TypeExpr
-	method           *plug.Method
-	preservePromises bool
-	invoke           func(context.Context, []value) (value, error)
-	invokeSession    func(context.Context, *session, []value) (value, error)
-	closure          *closure
+	name     string
+	params   []string
+	doc      string
+	fields   []plug.Field // Schema parameters: named arguments and optional defaults.
+	response *plug.TypeExpr
+	method   *plug.Method
+
+	invoke func(context.Context, []value) (value, error)
+	// Session functions decide which arguments to resolve before the call.
+	invokeSession func(context.Context, *session, []value) (value, error)
+	closure       *closure
 }
 
 type closure struct {
-	s   *session
 	env *scope
 	x   expr
 }
@@ -88,17 +88,14 @@ func (f *function) scope(args []value) *scope {
 
 func (f *function) call(ctx context.Context, s *session, args []value) (value, error) {
 	if f.closure != nil {
-		return f.closure.s.eval(ctx, f.scope(args), f.closure.x)
+		return s.eval(ctx, f.scope(args), f.closure.x)
 	}
 	if f.invokeSession != nil {
 		return f.invokeSession(ctx, s, args)
 	}
-	if !f.preservePromises {
-		var err error
-		args, err = s.resolveAll(ctx, args)
-		if err != nil {
-			return value{}, err
-		}
+	args, err := s.resolveAll(ctx, args)
+	if err != nil {
+		return value{}, err
 	}
 	return f.invoke(ctx, args)
 }
@@ -133,32 +130,25 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 	for _, typ := range schema.Types {
 		isGeneric := len(typ.TypeParams) > 0
 		for _, ctor := range typ.Constructors {
-			t := plug.TypeExpr{
-				Kind: plug.TypeExprNamed,
-				Name: typ.Name,
-			}
+			t := plugimpl.NamedType(typ.Name)
 			fn := &function{
-				name:             ctor.Name,
-				fields:           ctor.Fields,
-				response:         &t,
-				preservePromises: true,
+				name:     ctor.Name,
+				fields:   ctor.Fields,
+				response: &t,
 			}
 			for _, f := range ctor.Fields {
 				fn.params = append(fn.params, f.Name)
 			}
 			if isGeneric {
-				fn.invoke = func(ctx context.Context, args []value) (value, error) {
+				fn.invokeSession = func(_ context.Context, _ *session, args []value) (value, error) {
 					r := &record{ctor: ctor.Name}
 					for i, f := range ctor.Fields {
-						r.fields = append(r.fields, field{
-							name:  f.Name,
-							value: args[i],
-						})
+						r.fields = append(r.fields, field{name: f.Name, value: args[i]})
 					}
 					return value{data: r}, nil
 				}
 			} else {
-				fn.invoke = func(ctx context.Context, args []value) (value, error) {
+				fn.invokeSession = func(ctx context.Context, s *session, args []value) (value, error) {
 					r, err := s.coerceFields(ctx, ctor.Fields, args)
 					if err != nil {
 						return value{}, err
@@ -186,7 +176,7 @@ func newSession(client *plug.Client, schema *plug.Schema) *session {
 		namespaces[ns].fields = append(namespaces[ns].fields, field{
 			name: name,
 			value: value{
-				data: s.method(info),
+				data: methodFunction(info),
 			},
 		})
 	}
@@ -441,7 +431,6 @@ func (s *session) eval(ctx context.Context, env *scope, x expr) (v value, err er
 				name:   "lambda",
 				params: n.params,
 				closure: &closure{
-					s:   s,
 					env: env,
 					x:   n.body,
 				},
@@ -697,19 +686,18 @@ func (s *session) callArgs(ctx context.Context, env *scope, call callExpr, first
 	return fn, args, nil
 }
 
-func (s *session) method(info plug.Method) *function {
+func methodFunction(info plug.Method) *function {
 	var rpc *plugimpl.RPC[value, value]
 	fn := &function{
-		name:             info.Name,
-		method:           &info,
-		fields:           info.Fields,
-		response:         &info.Response,
-		preservePromises: true,
+		name:     info.Name,
+		method:   &info,
+		fields:   info.Fields,
+		response: &info.Response,
 	}
 	for _, f := range info.Fields {
 		fn.params = append(fn.params, f.Name)
 	}
-	fn.invoke = func(ctx context.Context, args []value) (value, error) {
+	fn.invokeSession = func(ctx context.Context, s *session, args []value) (value, error) {
 		if plugimpl.MethodIsRaw(info) {
 			return value{}, fmt.Errorf("%s is a raw method; raw streams are not supported", info.Name)
 		}
@@ -736,21 +724,19 @@ func (s *session) method(info plug.Method) *function {
 			return value{}, err
 		}
 
-		return s.call(ctx, rpc, r, info.Name)
+		return s.call(ctx, *rpc, r)
 	}
 	return fn
 }
 
-func (s *session) call(ctx context.Context, rpc *plugimpl.RPC[value, value], r *record, method string) (value, error) {
+func (s *session) call(ctx context.Context, rpc plugimpl.RPC[value, value], r *record) (value, error) {
 	started := time.Now()
-	resp, err := s.client.Call(ctx, *rpc, value{
-		data: r,
-	})
+	resp, err := s.client.Call(ctx, rpc, value{data: r})
 	if s.plan != nil && s.plan.trace != nil {
 		s.plan.trace.recordRound(traceRound{
 			duration: time.Since(started),
 			steps: []traceStep{{
-				method: method,
+				method: rpc.Method().Name,
 				failed: err != nil,
 			}},
 		})

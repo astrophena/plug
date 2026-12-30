@@ -9,7 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/internal/doc"
+	"go.astrophena.name/plug/plugimpl"
 )
 
 // Parse parses and validates src as a standalone Plug schema.
@@ -23,9 +25,6 @@ func Parse(filename string, src []byte) (*Schema, error) {
 		return nil, diagnostic(s.uses[0].position, "use imports require a schema file loader")
 	}
 	if err := validate(s); err != nil {
-		return nil, err
-	}
-	if err := assignIDs(s); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -115,7 +114,8 @@ func (p *parser) parse() (*Schema, error) {
 		if err != nil {
 			return nil, err
 		}
-		if name.text == "use" {
+		switch name.text {
+		case "use":
 			if doc != "" {
 				return nil, diagnostic(name.position, "documentation cannot attach to a use declaration")
 			}
@@ -125,30 +125,19 @@ func (p *parser) parse() (*Schema, error) {
 			}
 			s.uses = append(s.uses, value)
 			continue
-		}
-		if name.text == "type" {
-			nt, dt, isNewtype, err := p.parseType(doc)
-			if err != nil {
+		case "type":
+			if err := p.parseType(s, cat, doc); err != nil {
 				return nil, err
 			}
-			if isNewtype {
-				s.newtypes = append(s.newtypes, nt)
-				appendCategoryType(s, cat, nt.name)
-			} else {
-				s.types = append(s.types, dt)
-				appendCategoryType(s, cat, dt.name)
-			}
 			continue
-		}
-		if name.text == "permission" {
+		case "permission":
 			value, err := p.parsePermission(doc)
 			if err != nil {
 				return nil, err
 			}
 			s.permissions = append(s.permissions, value)
 			continue
-		}
-		if name.text == "category" {
+		case "category":
 			next, err := p.look()
 			if err != nil {
 				return nil, err
@@ -262,19 +251,12 @@ func (p *parser) parseConstructor(name token, doc string, fields []field) (const
 	if err != nil {
 		return constructor{}, err
 	}
-	var typeParams []string
-	next, err := p.look()
+	typeParams, err := p.parseTypeParamList()
 	if err != nil {
 		return constructor{}, err
 	}
-	if next.kind == tokLess {
-		typeParams, err = p.parseTypeParamList()
-		if err != nil {
-			return constructor{}, err
-		}
-	}
 	status := 0
-	next, err = p.look()
+	next, err := p.look()
 	if err != nil {
 		return constructor{}, err
 	}
@@ -420,61 +402,52 @@ func (p *parser) parsePermission(docs string) (permission, error) {
 	}, nil
 }
 
-func (p *parser) parseType(docs string) (newtype, declaredType, bool, error) {
+func (p *parser) parseType(s *Schema, cat int, docs string) error {
 	name, err := p.expect(tokIdent, "type name")
 	if err != nil {
-		return newtype{}, declaredType{}, false, err
+		return err
 	}
-	var typeParams []string
+	typeParams, err := p.parseTypeParamList()
+	if err != nil {
+		return err
+	}
 	next, err := p.look()
 	if err != nil {
-		return newtype{}, declaredType{}, false, err
-	}
-	if next.kind == tokLess {
-		typeParams, err = p.parseTypeParamList()
-		if err != nil {
-			return newtype{}, declaredType{}, false, err
-		}
-		next, err = p.look()
-		if err != nil {
-			return newtype{}, declaredType{}, false, err
-		}
+		return err
 	}
 	if next.kind == tokEqual {
 		if len(typeParams) > 0 {
-			return newtype{}, declaredType{}, false, diagnostic(name.position, "newtype %q cannot have type parameters", name.text)
+			return diagnostic(name.position, "newtype %q cannot have type parameters", name.text)
 		}
 		p.take()
 		base, err := p.expect(tokIdent, "newtype scalar")
 		if err != nil {
-			return newtype{}, declaredType{}, false, err
+			return err
 		}
-		if err := p.optionalSemicolon(); err != nil {
-			return newtype{}, declaredType{}, false, err
-		}
-		return newtype{
+		s.newtypes = append(s.newtypes, newtype{
 			name:          name.text,
 			documentation: docs,
 			base:          base.text,
 			position:      name.position,
-		}, declaredType{}, true, nil
+		})
+	} else {
+		s.types = append(s.types, declaredType{
+			name:          name.text,
+			typeParams:    typeParams,
+			documentation: docs,
+			position:      name.position,
+		})
 	}
-
-	if err := p.optionalSemicolon(); err != nil {
-		return newtype{}, declaredType{}, false, err
-	}
-	return newtype{}, declaredType{
-		name:          name.text,
-		typeParams:    typeParams,
-		documentation: docs,
-		position:      name.position,
-	}, false, nil
+	appendCategoryType(s, cat, name.text)
+	return p.optionalSemicolon()
 }
 
 func (p *parser) parseTypeParamList() ([]string, error) {
-	if _, err := p.expect(tokLess, "'<'"); err != nil {
+	next, err := p.look()
+	if err != nil || next.kind != tokLess {
 		return nil, err
 	}
+	p.take()
 	var params []string
 	for {
 		param, err := p.expect(tokIdent, "type parameter name")
@@ -535,84 +508,74 @@ func (p *parser) parseFields() ([]field, token, error) {
 	}
 }
 
-func (p *parser) parseTypeRef() (typeRef, error) {
+func (p *parser) parseTypeRef() (plug.TypeExpr, error) {
 	name, err := p.expect(tokIdent, "type")
 	if err != nil {
-		return typeRef{}, err
+		return plug.TypeExpr{}, err
 	}
-	ref := typeRef{
-		name: name.text,
-	}
+	var ref plug.TypeExpr
 	switch name.text {
-	case "list":
+	case "list", "map":
 		if _, err := p.expect(tokLess, "'<'"); err != nil {
-			return typeRef{}, err
+			return plug.TypeExpr{}, err
 		}
-		elem, err := p.parseTypeRef()
+		first, err := p.parseTypeRef()
 		if err != nil {
-			return typeRef{}, err
+			return plug.TypeExpr{}, err
+		}
+		if name.text == "list" {
+			ref = plugimpl.ListType(first)
+		} else {
+			if _, err := p.expect(tokComma, "','"); err != nil {
+				return plug.TypeExpr{}, err
+			}
+			val, err := p.parseTypeRef()
+			if err != nil {
+				return plug.TypeExpr{}, err
+			}
+			ref = plugimpl.MapType(first, val)
 		}
 		if _, err := p.expect(tokGreater, "'>'"); err != nil {
-			return typeRef{}, err
+			return plug.TypeExpr{}, err
 		}
-		ref.name = ""
-		ref.element = &elem
-	case "map":
-		if _, err := p.expect(tokLess, "'<'"); err != nil {
-			return typeRef{}, err
-		}
-		key, err := p.parseTypeRef()
-		if err != nil {
-			return typeRef{}, err
-		}
-		if _, err := p.expect(tokComma, "','"); err != nil {
-			return typeRef{}, err
-		}
-		val, err := p.parseTypeRef()
-		if err != nil {
-			return typeRef{}, err
-		}
-		if _, err := p.expect(tokGreater, "'>'"); err != nil {
-			return typeRef{}, err
-		}
-		ref.name = ""
-		ref.key = &key
-		ref.value = &val
 	default:
+		ref = plugimpl.NamedType(name.text)
 		next, err := p.look()
 		if err != nil {
-			return typeRef{}, err
+			return plug.TypeExpr{}, err
 		}
 		if next.kind == tokLess {
 			p.take()
 			for {
 				arg, err := p.parseTypeRef()
 				if err != nil {
-					return typeRef{}, err
+					return plug.TypeExpr{}, err
 				}
-				ref.args = append(ref.args, arg)
+				ref.TypeArgs = append(ref.TypeArgs, arg)
 				next, err := p.look()
 				if err != nil {
-					return typeRef{}, err
+					return plug.TypeExpr{}, err
 				}
 				if next.kind == tokComma {
 					p.take()
 					continue
 				}
 				if _, err := p.expect(tokGreater, "',' or '>'"); err != nil {
-					return typeRef{}, err
+					return plug.TypeExpr{}, err
 				}
 				break
 			}
+		} else if isPrimitive(name.text) {
+			ref = plugimpl.PrimitiveType(name.text)
 		}
 	}
 	next, err := p.look()
 	if err != nil {
-		return typeRef{}, err
+		return plug.TypeExpr{}, err
 	}
 	if next.kind == tokQuest {
 		p.take()
-		ref.optional = true
+		ref.Optional = true
 	}
 	return ref, nil
 }

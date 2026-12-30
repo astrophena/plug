@@ -73,13 +73,12 @@ func RuntimeSchema(s *Schema) plug.Schema {
 		if dt := v.declaredTypes[name]; dt.documentation != "" {
 			typ.Documentation = dt.documentation
 		}
-		params := paramSet(constructors[0].typeParams)
 		for _, c := range constructors {
 			typ.Constructors = append(typ.Constructors, plug.Constructor{
 				Name:          c.name,
 				Documentation: c.documentation,
 				ID:            c.id,
-				Fields:        runtimeFields(c.fields, params),
+				Fields:        runtimeFields(c.fields),
 				HTTPStatus:    c.httpStatus,
 			})
 		}
@@ -91,13 +90,13 @@ func RuntimeSchema(s *Schema) plug.Schema {
 			Name:          m.name,
 			Documentation: m.documentation,
 			ID:            m.id,
-			Fields:        runtimeFields(m.fields, nil),
-			Response:      runtimeTypeExpr(m.response, nil),
+			Fields:        runtimeFields(m.fields),
+			Response:      plugimpl.CopyTypeExpr(m.response),
 			Public:        m.public,
 			Permission:    m.permission,
 		}
 		if m.errorType != nil {
-			info.Error = m.errorType.name
+			info.Error = m.errorType.Name
 		}
 		for _, binding := range m.http {
 			info.HTTP = append(info.HTTP, plug.HTTPBinding{
@@ -110,7 +109,7 @@ func RuntimeSchema(s *Schema) plug.Schema {
 	return out
 }
 
-func runtimeFields(fields []field, params map[string]bool) []plug.Field {
+func runtimeFields(fields []field) []plug.Field {
 	if len(fields) == 0 {
 		return nil
 	}
@@ -119,55 +118,10 @@ func runtimeFields(fields []field, params map[string]bool) []plug.Field {
 		out = append(out, plug.Field{
 			Name:          f.name,
 			Documentation: f.documentation,
-			Type:          runtimeTypeExpr(f.typ, params),
+			Type:          plugimpl.CopyTypeExpr(f.typ),
 		})
 	}
 	return out
-}
-
-func runtimeTypeExpr(ref typeRef, params map[string]bool) plug.TypeExpr {
-	if ref.element != nil {
-		elem := runtimeTypeExpr(*ref.element, params)
-		return plug.TypeExpr{
-			Kind:     plug.TypeExprList,
-			Element:  &elem,
-			Optional: ref.optional,
-		}
-	}
-	if ref.key != nil && ref.value != nil {
-		key := runtimeTypeExpr(*ref.key, params)
-		val := runtimeTypeExpr(*ref.value, params)
-		return plug.TypeExpr{
-			Kind:     plug.TypeExprMap,
-			Key:      &key,
-			Value:    &val,
-			Optional: ref.optional,
-		}
-	}
-	if params[ref.name] {
-		return plug.TypeExpr{
-			Kind:     plug.TypeExprTypeParam,
-			Name:     ref.name,
-			Optional: ref.optional,
-		}
-	}
-	kind := plug.TypeExprNamed
-	if isPrimitive(ref.name) {
-		kind = plug.TypeExprPrimitive
-	}
-	var args []plug.TypeExpr
-	if len(ref.args) > 0 {
-		args = make([]plug.TypeExpr, len(ref.args))
-		for i, arg := range ref.args {
-			args[i] = runtimeTypeExpr(arg, params)
-		}
-	}
-	return plug.TypeExpr{
-		Kind:     kind,
-		Name:     ref.name,
-		TypeArgs: args,
-		Optional: ref.optional,
-	}
 }
 
 func errorTypeNames(s *Schema) map[string]bool {
@@ -182,7 +136,7 @@ func errorTypeNames(s *Schema) map[string]bool {
 	}
 	for _, m := range s.methods {
 		if m.errorType != nil {
-			names[m.errorType.name] = true
+			names[m.errorType.Name] = true
 		}
 	}
 	return names

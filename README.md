@@ -1,63 +1,44 @@
 # Plug
 
+*Yet another RPC protocol nobody needs (probably).*
+
+Plug generates Go clients and servers from a `.plug` schema.
+Add HTTP routes to call the same handlers from Go, TypeScript, or curl.
+
 <p align="center">
   <img alt="Achtung!" src=".github/achtung.webp" width="200"/>
 </p>
 
 > [!WARNING]
->
-> This is unstable code for personal use, subject to change without notice and
-> may gain or lose functionality at any time.
->
-> This is just a project built for fun and experimentation inside my homelab
-> infra with help of clankers.
->
-> Don't use it, don't depend on it and don't complain about it (or do, I don't
-> care).
+> I built Plug for fun in my homelab with help from clankers.
+> It can break without notice.
+> Don't depend on it (or do, I don't care).
 
-*Yet another RPC protocol nobody needs (probably).*
+## Get started
 
-## Documentation
+Follow [Using Plug](docs/intro.md) to build a greeting service.
+See [HTTP](docs/http.md) to add routes or [Purl](docs/purl.md) to call it from a terminal.
 
-- [Using Plug](docs/intro.md)
-- [HTTP](docs/http.md)
-- [Purl and PlugScript](docs/purl.md)
-
-References:
-
-- [Schema specification](docs/schema.md)
-- [Wire protocol](docs/protocol.md)
-- [Schema JSON export](docs/schema-json.md)
-
-## Tools
-
-Install the generator and [Purl](docs/purl.md):
+Install the generator and Purl with Go 1.27 or later.
 
 ```sh
 $ go install go.astrophena.name/plug/cmd/plug@latest
 $ go install go.astrophena.name/plug/cmd/purl@latest
 ```
 
-*Regenerate all bindings whenever you upgrade Plug*.
+**Regenerate all bindings whenever you upgrade Plug.**
+
+## Reference
+
+- [Schema syntax and compatibility](docs/schema.md)
+- [Wire protocol](docs/protocol.md)
+- [Schema JSON export](docs/schema-json.md)
 
 ## Development
 
-Use the latest version of [Go].
-
-Run the tests with:
-
-```sh
-$ go test ./...
-```
-
-Run the development checks and install the Git pre-commit hook with:
-
-```sh
-$ go tool pre-commit
-```
+Run `go test ./...` for tests.
+Run `go tool pre-commit` for all local checks and to install the Git hook.
 
 ## License
 
-This code is licensed under the [ISC](LICENSE.md) license.
-
-[go]: https://go.dev
+[ISC](LICENSE.md)

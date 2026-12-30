@@ -1,13 +1,13 @@
 # Schema specification
 
 A `.plug` file declares a service's package, version, permissions, types, methods, and HTTP bindings.
-Field order determines wire encoding; declaration order determines category membership.
-Other source ordering does not affect the schema fingerprint.
-See [protocol.md](protocol.md) for wire encoding and identity, and [schema-json.md](schema-json.md) for JSON export.
+Field order determines the [wire encoding](protocol.md).
+Declaration order determines category membership.
+For tooling, use the [JSON export](schema-json.md).
 
 ## Package
 
-The package declaration comes first:
+Start each file with its package name and optional version.
 
 ```plug
 // directory describes a user directory.
@@ -15,7 +15,8 @@ package directory version 1
 ```
 
 The version is a positive 16-bit decimal integer (default `1`).
-Package and version identify a compatibility family; a breaking change needs a new version.
+The package and version identify a compatibility family.
+Bump the version for breaking changes.
 
 ## Names
 
@@ -25,11 +26,13 @@ Method and permission names have two parts separated by `.` with no whitespace (
 Referenced types and permissions must be declared.
 
 `http`, `httpStatus`, `list`, `map`, `package`, `permission`, `public`, `requires`, `throws`, `type`, `use`, and `version`
-are reserved in declarations and fields (package names may still use them).
+are reserved in declarations and fields.
+Package names may use any of these except Go keywords.
 
-`plug` validates Go binding names for every schema (including TypeScript and JSON output):
-names split at `_` and `.`, preserve common initialisms (`user_id` → `UserID`, `directory.getUser` → `GetUser`),
-and cannot collide within their Go scope or with generated package symbols.
+`plug` checks Go names even when generating TypeScript or JSON.
+It splits names at `_` and `.` and preserves common initialisms
+(`user_id` → `UserID`, `directory.getUser` → `GetUser`).
+Generated names must be unique in their Go scope.
 If the schema has an HTTP binding, a sum constructor field cannot generate the Go name `MarshalJSON`.
 Go names do not affect the wire format.
 
@@ -51,19 +54,21 @@ Go names do not affect the wire format.
 | `void`   | No response value       |
 | `raw`    | Connection takeover     |
 
-`void` and `raw` are valid only as non-optional method responses; `raw` methods cannot have HTTP bindings.
+`void` and `raw` are valid only as non-optional method responses.
+Raw methods cannot have HTTP bindings.
 
 ### Lists, maps, and optional values
 
 `list<T>` is an ordered list of `T`.
-Lists may be nested, but elements cannot be optional; use `list<T>?` for an optional list.
+Lists can nest.
+Only the list itself can be optional (`list<T>?`).
 
 `map<K, V>` maps keys of type `K` to values of type `V`.
 `K` must be `string`, `i32`, `i64`, `u32`, `u64`, a newtype of one, or a type parameter instantiated with one.
-Keys and values cannot be optional; use `map<K, V>?` for an optional map.
+Only the map itself can be optional (`map<K, V>?`).
 
-`T?` is an optional value.
-Required fields must precede optional fields in every constructor and request so newer schemas can append optional fields that older peers ignore.
+Put optional fields (`T?`) last in each constructor and request.
+Older peers can then skip any optional fields you append.
 
 ```plug
 labels: list<string>
@@ -73,7 +78,8 @@ email: string?
 
 ### Newtypes
 
-A newtype wraps a scalar primitive (`bool`, `bytes`, `f64`, `i32`, `i64`, `string`, `u32`, or `u64`; `time` is not allowed as a newtype base) as a distinct type:
+A newtype gives a scalar its own type.
+Its base must be `bool`, `bytes`, `f64`, `i32`, `i64`, `string`, `u32`, or `u64`.
 
 ```plug
 // UserID identifies a user.
@@ -85,7 +91,8 @@ Type names cannot shadow primitives.
 ### Records, sums, and type parameters
 
 A constructor lists fields and a result type.
-One constructor for a result type defines a record; two or more define a sum:
+A record has one constructor.
+A sum has two or more.
 
 ```plug
 // user describes a user.
@@ -101,7 +108,7 @@ admin level: u32 = Role
 guest = Role
 ```
 
-Records and sums may declare one or more type parameters on the result type (and matching optional `type` declaration):
+Declare type parameters on the result type and any matching `type` declaration.
 
 ```plug
 // page holds a page of items and an optional cursor.
@@ -117,17 +124,22 @@ ok value: T = Result<T, E>
 err detail: E = Result<T, E>
 ```
 
-All constructors of a parameterized type must declare the same type parameter list, every parameter must be referenced by at least one constructor, and type arguments cannot be optional (`Page<User?>` is invalid).
+All constructors of a type must declare the same parameters in the same order.
+Each parameter must appear in at least one constructor's fields.
+Type arguments cannot be optional (`Page<User?>` is invalid).
 Declared `throws` error types cannot have type parameters.
-In Go, parameterized types generate Go generic types (`Page[T any]`, `Dict[K comparable, V any]`).
+Go bindings use generics, for example `Page[T any]` and `Dict[K comparable, V any]`.
 
-An optional `type Role` declaration documents the result type, requires at least one constructor, and does not affect encoding.
-Constructor names are unique across the schema; field names are unique within their constructor or request.
-Recursive types (direct or indirect) are not allowed.
+Use `type Role` to document a result type without changing its encoding.
+Each type needs at least one constructor.
+Constructor names must be unique across the schema,
+and field names within their constructor or request.
+Types cannot refer to themselves, even indirectly.
 
 ## Imports
 
-`use` imports types and constructors (never methods, permissions, or categories) from another `.plug` file using a relative path:
+Use relative paths to import types and constructors from another `.plug` file.
+Methods, permissions, and categories stay in that file.
 
 ```plug
 use "../common/pagination.plug"::{Cursor, Page}
@@ -135,21 +147,26 @@ use "../common/errors.plug"::{notFound, invalidArgument}
 use "../common/types.plug"::*
 ```
 
-Importing a result type pulls in its `type` declaration (unless declared locally) and all its constructors; importing an individual constructor pulls in that constructor and its result type.
-Referenced types are imported transitively, and the importing schema may add local constructors to an imported sum type.
-Imports are flattened into the importing schema so generated bindings and remote inspection remain self-contained.
-Type-only shared schemas (with no methods) skip unused-type warnings in `plug lint`.
+Import a result type to get all its constructors.
+Import a constructor to get just that constructor and its result type.
+Local `type` declarations take precedence over imported documentation.
+Both forms include all types needed by the imported fields.
+You can add constructors to an imported sum.
+
+Generated bindings and inspection output include the resolved declarations.
+In files without methods, `plug lint` skips unused-type warnings.
 
 ## Permissions and methods
 
-A permission declares a name that restricted methods may require:
+Declare each permission that a method requires.
 
 ```plug
 // user.read allows callers to read users.
 permission user.read
 ```
 
-A method lists request fields, a response type, and optional error, access, and HTTP clauses:
+After the request fields and response type, a method can declare errors,
+restrict access, and define HTTP routes.
 
 ```plug
 // directory.getUser returns the requested user.
@@ -161,11 +178,14 @@ directory.getUser
   http GET "/v1/users/{id}"
 ```
 
-Methods without an access clause are `public` (skip authorization, though transport authentication may still reject the connection).
-`requires P` requires a caller authorized for `P`.
+Methods default to `public`, which skips authorization.
+Transport authentication still applies.
+Use `requires P` to restrict a method to callers with permission `P`.
 
-A method may declare multiple `http` bindings (see [HTTP](http.md)): servers expose all of them, and generated HTTP clients pick the first sorted by verb, then path.
-HTTP clauses affect the schema fingerprint, not method IDs or native encoding.
+A method may have several [HTTP bindings](http.md).
+The server exposes all of them.
+Generated clients use the first binding after sorting by verb, then path.
+Changing a binding changes the fingerprint but leaves the method ID and native encoding alone.
 
 `throws` names a record or sum that cannot also be used in fields or successful responses.
 Only error constructors may declare `httpStatus` (400 through 599).
@@ -199,45 +219,45 @@ Methods before the first category and types with no category assignment are unca
 
 Comments use [Go doc comment syntax], normalized by `go/doc/comment`.
 Exact references like `[User]` and `[users.get]` link to declarations in the browser and Markdown output (URL definitions take precedence).
-Documentation is optional in the language; `plug lint` and `plug pre-commit` flag missing comments and unused declarations.
+Comments are optional.
+`plug lint` and `plug pre-commit` flag missing comments and unused declarations.
 Start comments with the declaration name when it fits (`users.get returns ...` becomes `Get returns ...` in Go).
 
-Inspection and JSON export return formatted schema source with normalized comments and sorted declarations;
-the fingerprint uses the separate [identity text](protocol.md#schema-identity), which excludes docs and categories.
+Inspection and JSON export return formatted source with normalized comments and sorted declarations.
+The [fingerprint](protocol.md#schema-identity) excludes docs and categories.
 
 [Go doc comment syntax]: https://go.dev/doc/comment
 
 ## Compatible evolution
 
-Compatibility is directional: a new schema is an additive replacement for an old schema in the same package and version.
-
-A compatible update may:
-
-- add methods, types, permissions, categories, and HTTP bindings;
-- add a constructor to an existing sum; and
-- append optional fields to requests, records, sums, and declared errors.
-
-A compatible update keeps existing fields in the same order with the same names and types.
-It preserves method response types, error types, access rules, and existing HTTP bindings.
-It also preserves newtype bases, constructors, permissions, and error HTTP statuses.
-A record must stay a record, and new fields must be optional.
-Adding a binding that sorts first changes the route chosen by newly generated HTTP clients.
-Documentation and categories can change without affecting wire identity.
-
-Older clients can keep calling existing methods on a newer server; calling a method an older server lacks returns `Unimplemented`.
-Unknown sum constructors and optional tails let older peers read extended values.
-The default handshake checks only the family hash; strict matching also checks the fingerprint and rejects additive changes.
+Check whether a newer schema can replace an older one in the same package and version.
 
 ```sh
 $ go tool plug check old.plug new.plug
 ```
+
+You can add methods, types, permissions, and HTTP bindings.
+You can add constructors to a sum, but a record must stay a record.
+Append only optional fields to requests, records, sums, and declared errors.
+Keep existing field names, types, and order.
+
+Keep response and error types, access rules, HTTP bindings, newtype bases,
+constructors, permissions, and error HTTP statuses.
+A new binding that sorts first changes the route newly generated clients use.
+Documentation and categories can change freely.
+
+Older peers skip unknown optional fields and preserve unknown sum constructors.
+Calling a method an older server lacks returns `Unimplemented`.
+The default handshake checks only the family hash.
+Strict matching also checks the fingerprint and rejects additive changes.
 
 Breaking changes need a new package version.
 See [example/greeter/schema.plug](../example/greeter/schema.plug) for a full example.
 
 ## Syntax
 
-Whitespace separates tokens and is otherwise insignificant; semicolons after declarations are optional.
+Whitespace separates tokens.
+Semicolons after declarations are optional.
 Consecutive `//` comments attach to the following declaration or field.
 Strings use Go double-quoted syntax without unescaped newlines.
 

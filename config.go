@@ -5,6 +5,7 @@
 package plug
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -45,14 +46,14 @@ type Limits struct {
 	// MaxConcurrentPipelines limits active pipelines per server connection.
 	MaxConcurrentPipelines uint32
 
-	// MaxPipelineSteps limits the number of steps in a single pipeline.
+	// MaxPipelineSteps limits calls per pipeline.
 	MaxPipelineSteps uint32
 
-	// MaxPipelineOps limits the total number of template operations across all steps in a pipeline.
+	// MaxPipelineOps limits the total number of operations in a pipeline.
 	MaxPipelineOps uint32
 
-	// MaxPipelineRetainedBytes limits aggregate intermediate response bytes retained
-	// concurrently by a single pipeline while waiting for dependent steps.
+	// MaxPipelineRetainedBytes limits how many response bytes a pipeline
+	// can hold at once for later steps.
 	MaxPipelineRetainedBytes uint64
 }
 
@@ -135,7 +136,7 @@ type ClientOptions struct {
 	// See [DialFunc] for fallback behavior.
 	Compression bool
 
-	// Pipelines requests Plug Pipelines (promise pipelining).
+	// Pipelines lets the server run dependent calls in a single round trip.
 	// It is disabled by default so [NewClient] stays compatible with older servers.
 	// See [DialFunc] for fallback behavior.
 	Pipelines bool
@@ -202,30 +203,16 @@ func prepareSchema(schema *Schema, limits Limits) (*Schema, Limits, error) {
 	if err := plugimpl.ValidateSchema(schema); err != nil {
 		return nil, Limits{}, err
 	}
-	if limits.MaxFrameSize == 0 {
-		limits.MaxFrameSize = DefaultMaxFrameSize
-	}
-	if limits.MaxListElements == 0 {
-		limits.MaxListElements = DefaultMaxListElements
-	}
-	if limits.MaxDecodeBytes == 0 {
-		limits.MaxDecodeBytes = DefaultMaxDecodeBytes
-	}
-	if limits.MaxConcurrentCalls == 0 {
-		limits.MaxConcurrentCalls = DefaultMaxConcurrentCalls
-	}
-	if limits.MaxConcurrentPipelines == 0 {
-		limits.MaxConcurrentPipelines = DefaultMaxConcurrentPipelines
-	}
-	if limits.MaxPipelineSteps == 0 {
-		limits.MaxPipelineSteps = DefaultMaxPipelineSteps
-	}
-	if limits.MaxPipelineOps == 0 {
-		limits.MaxPipelineOps = DefaultMaxPipelineOps
-	}
-	if limits.MaxPipelineRetainedBytes == 0 {
-		limits.MaxPipelineRetainedBytes = DefaultMaxPipelineRetainedBytes
-	}
+
+	limits.MaxFrameSize = cmp.Or(limits.MaxFrameSize, DefaultMaxFrameSize)
+	limits.MaxListElements = cmp.Or(limits.MaxListElements, DefaultMaxListElements)
+	limits.MaxDecodeBytes = cmp.Or(limits.MaxDecodeBytes, DefaultMaxDecodeBytes)
+	limits.MaxConcurrentCalls = cmp.Or(limits.MaxConcurrentCalls, DefaultMaxConcurrentCalls)
+	limits.MaxConcurrentPipelines = cmp.Or(limits.MaxConcurrentPipelines, DefaultMaxConcurrentPipelines)
+	limits.MaxPipelineSteps = cmp.Or(limits.MaxPipelineSteps, DefaultMaxPipelineSteps)
+	limits.MaxPipelineOps = cmp.Or(limits.MaxPipelineOps, DefaultMaxPipelineOps)
+	limits.MaxPipelineRetainedBytes = cmp.Or(limits.MaxPipelineRetainedBytes, DefaultMaxPipelineRetainedBytes)
+
 	if limits.MaxFrameSize < minReqFrame {
 		return nil, Limits{}, fmt.Errorf("plug: maximum frame size %d is smaller than request header size %d", limits.MaxFrameSize, minReqFrame)
 	}

@@ -298,23 +298,25 @@ func decodeChoiceJSON(data []byte) (Choice, error) {
 
 // MarshalJSON includes the Plug constructor name in the type field.
 func (v Err[T, E]) MarshalJSON() ([]byte, error) {
+	type fields Err[T, E]
 	return json.Marshal(struct {
 		Constructor string `json:"type"`
-		Detail      E      `json:"detail"`
+		fields
 	}{
 		Constructor: "err",
-		Detail:      v.Detail,
+		fields:      fields(v),
 	})
 }
 
 // MarshalJSON includes the Plug constructor name in the type field.
 func (v Ok[T, E]) MarshalJSON() ([]byte, error) {
+	type fields Ok[T, E]
 	return json.Marshal(struct {
 		Constructor string `json:"type"`
-		Value       T      `json:"value"`
+		fields
 	}{
 		Constructor: "ok",
-		Value:       v.Value,
+		fields:      fields(v),
 	})
 }
 

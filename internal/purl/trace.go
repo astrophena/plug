@@ -39,7 +39,7 @@ func (t *execTrace) recordPipeline(dur time.Duration, steps []*planStep, roundEr
 	}
 	for i, step := range steps {
 		r.steps[i] = traceStep{
-			method:     step.method,
+			method:     step.rpc.Method().Name,
 			deps:       step.deps,
 			suppressed: !step.wantResponse,
 			skipped:    step.skipped,
@@ -101,12 +101,7 @@ func formatTrace(t *execTrace, color bool) string {
 	}
 	if len(details) > 0 {
 		b.WriteString(paint("90", " ("))
-		for i, d := range details {
-			if i > 0 {
-				b.WriteString(paint("90", ", "))
-			}
-			b.WriteString(d)
-		}
+		b.WriteString(strings.Join(details, paint("90", ", ")))
 		b.WriteString(paint("90", ")"))
 	}
 	b.WriteString(paint("90", ", "))
@@ -114,17 +109,13 @@ func formatTrace(t *execTrace, color bool) string {
 	b.WriteByte('\n')
 
 	for i, r := range t.rounds {
-		kind := "request"
-		if r.pipelined {
-			kind = "pipeline"
-		}
 		b.WriteString("  ")
 		b.WriteString(paint("90", fmt.Sprintf("#%d", i+1)))
 		b.WriteByte(' ')
 		if r.pipelined {
-			b.WriteString(paint("32", kind))
+			b.WriteString(paint("32", "pipeline"))
 		} else {
-			b.WriteString(paint("36", kind))
+			b.WriteString(paint("36", "request"))
 		}
 		b.WriteString(paint("90", " ("))
 		if r.pipelined {

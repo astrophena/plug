@@ -1,6 +1,7 @@
 # Using Plug
 
-This guide builds and calls a Go service that greets callers by name.
+Build a Go service that replies `Hello, Ada!` when you call `greeting.greet`.
+Start in an empty directory with Go 1.27 or later.
 
 ## Set up
 
@@ -12,7 +13,7 @@ $ mkdir -p greeting cmd/server cmd/client
 
 ## Define and generate the service
 
-Save `greeting/schema.plug`:
+Define the method in `greeting/schema.plug`.
 
 ```plug
 // greeting greets callers by name.
@@ -25,7 +26,7 @@ greeting.greet
 -> string public
 ```
 
-Save `greeting/generate.go`:
+Put the generator command in `greeting/generate.go`.
 
 ```go
 package greeting
@@ -33,17 +34,19 @@ package greeting
 //go:generate go tool plug generate -o greeting_plug.go schema.plug
 ```
 
-Generate the bindings (`Schema`, `Handlers`, and `Client`):
+Generate `greeting/greeting_plug.go`.
 
 ```sh
 $ go generate ./greeting
 ```
 
-Commit the generated file with the schema and regenerate it whenever the schema or Plug version changes.
+Commit the generated file with the schema.
+Regenerate it whenever the schema or Plug version changes.
 
 ## Run the server
 
-Save `cmd/server/main.go`:
+In `cmd/server/main.go`, register the handler before serving requests.
+The first call to `Serve` or `Invoke` closes registration.
 
 ```go
 package main
@@ -80,12 +83,11 @@ func main() {
 }
 ```
 
-Register all handlers before serving; the first `Serve` or local call seals registration.
 Start the server with `go run ./cmd/server`.
 
 ## Call it
 
-Save `cmd/client/main.go`:
+In `cmd/client/main.go`, pass the connection to the generated client.
 
 ```go
 package main
@@ -115,23 +117,31 @@ func main() {
 }
 ```
 
-Run it in another terminal:
+Run the client in another terminal.
 
 ```sh
 $ go run ./cmd/client
 Hello, Ada!
 ```
 
-## Cancellation, shutdown, and access
+## Cancellation and shutdown
 
-A `Client` multiplexes concurrent calls over one connection.
-Canceling a call context stops waiting and asks the server to cancel the handler;
-canceled handlers hold their concurrency slot until they return.
+Concurrent calls can share a client and its connection.
+Canceling a call's context stops the wait and asks the handler to stop.
+The handler keeps its concurrency slot until it returns.
 
-Cancel the context passed to `Serve` to close the listener and its connections,
-or call `Server.Shutdown` to reject new calls, cancel active binary calls, and wait for handlers to return.
-For JSON routes, derive HTTP request contexts from `Server.Context()` (see [HTTP](http.md)).
+Cancel the context passed to `Serve` to close the listener and connections.
+Use `Server.Shutdown` to reject new calls, cancel active binary calls,
+and wait for handlers to return.
+For [HTTP routes](http.md), derive request contexts from `Server.Context()`.
 
-To restrict a method, declare a permission in the schema and replace `public` with `requires <permission>`.
-Configure `ServerOptions.Security.Authenticate` (which runs before the handshake, including inspection) and `Security.Authorize` to enforce it.
-See the [Go API](https://pkg.go.dev/go.astrophena.name/plug) for limits, raw streams, local calls, and security examples.
+## Access control
+
+To restrict a method, declare a permission such as `permission greeting.read`
+and replace `public` with `requires greeting.read`.
+Set `ServerOptions.Security.Authenticate` to identify callers
+and `Security.Authorize` to check permissions.
+Authentication runs before the handshake, even for schema inspection.
+
+See the [Go API](https://pkg.go.dev/go.astrophena.name/plug) for examples,
+resource limits, raw streams, and local calls.

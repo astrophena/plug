@@ -14,6 +14,7 @@ import (
 	"go.astrophena.name/plug"
 	"go.astrophena.name/plug/internal/doc"
 	"go.astrophena.name/plug/internal/names"
+	"go.astrophena.name/plug/plugimpl"
 )
 
 const (
@@ -57,13 +58,14 @@ func (g *generator) generate() []byte {
 
 func (g *generator) writeImports() {
 	var (
-		hasRaw        = slices.ContainsFunc(g.schema.Methods, func(m plug.Method) bool { return isRaw(m.Response) })
-		hasHTTPFields = g.hasHTTPFields()
-		hasSumFields  = g.hasSumFields()
-		needsJSON     = g.hasHTTP && (g.hasSums() || hasSumFields || hasHTTPFields)
-		needsJSONText = g.hasHTTP && (hasSumFields || hasHTTPFields)
-		needsFmt      = (g.hasHTTP && (g.hasSums() || hasSumFields || hasHTTPFields)) || slices.ContainsFunc(g.errorConstructors, func(c constructor) bool { return len(c.Fields) > 0 })
-		needsTime     = g.usesTime()
+		hasRaw        = slices.ContainsFunc(g.schema.Methods, plugimpl.MethodIsRaw)
+		needsJSONText = g.hasHTTP && g.needsJSONText()
+		jsonErrors    = needsJSONText || g.hasHTTP && g.hasSums()
+		needsJSON     = jsonErrors || g.hasHTTP && g.hasGenericTypes()
+		needsFmt      = jsonErrors || slices.ContainsFunc(g.errorConstructors, func(c constructor) bool {
+			return len(c.Fields) > 0
+		})
+		needsTime = g.uses(usesTime)
 	)
 
 	g.line("import (")
@@ -207,25 +209,17 @@ func (g *goGenerator) goTypeParamDecl(typ plug.Type) string {
 		return ""
 	}
 	needsKey := g.mapKeyParams[typ.Name]
-	constraint := func(p string) string {
+	parts := make([]string, len(typ.TypeParams))
+	for i, p := range typ.TypeParams {
+		parts[i] = names.Go(p)
+		if i+1 < len(parts) && needsKey[p] == needsKey[typ.TypeParams[i+1]] {
+			continue
+		}
 		if needsKey[p] {
-			return "comparable"
+			parts[i] += " comparable"
+		} else {
+			parts[i] += " any"
 		}
-		return "any"
-	}
-	var parts []string
-	for i := 0; i < len(typ.TypeParams); {
-		c := constraint(typ.TypeParams[i])
-		j := i + 1
-		for j < len(typ.TypeParams) && constraint(typ.TypeParams[j]) == c {
-			j++
-		}
-		group := make([]string, j-i)
-		for k := i; k < j; k++ {
-			group[k-i] = names.Go(typ.TypeParams[k])
-		}
-		parts = append(parts, strings.Join(group, ", ")+" "+c)
-		i = j
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
 }
@@ -248,18 +242,16 @@ func (g *goGenerator) goMarkerArgs(typ plug.Type) string {
 	return strings.Join(parts, ", ")
 }
 
-func (g *goGenerator) typeContainsSum(ref plug.TypeExpr) bool {
+func (g *goGenerator) needsCustomDecoder(ref plug.TypeExpr) bool {
 	switch ref.Kind {
 	case plug.TypeExprList:
-		return ref.Element != nil && g.typeContainsSum(*ref.Element)
+		return ref.Element != nil && g.needsCustomDecoder(*ref.Element)
 	case plug.TypeExprMap:
-		return ref.Value != nil && g.typeContainsSum(*ref.Value)
+		return ref.Value != nil && g.needsCustomDecoder(*ref.Value)
 	case plug.TypeExprTypeParam:
 		return true
 	case plug.TypeExprNamed:
-		if g.isSum(ref.Name) || len(ref.TypeArgs) > 0 {
-			return true
-		}
+		return g.isSum(ref.Name) || len(ref.TypeArgs) > 0
 	}
 	return false
 }
@@ -273,17 +265,13 @@ func (g *goGenerator) writeStruct(name string, fields []plug.Field) {
 
 	g.line("type %s struct {", name)
 	for _, f := range fields {
-		var (
-			fieldName = names.Go(f.Name)
-			tag       = "`json:\"" + f.Name
-		)
+		fieldName := names.Go(f.Name)
+		tag := f.Name
 		if f.Type.Optional {
 			tag += ",omitzero"
 		}
-		tag += "\"`"
-
 		g.docIndented(fieldName, f.Name, fmt.Sprintf("is the %s field.", f.Name), f.Documentation)
-		g.line("\t%s %s %s", fieldName, g.goType(f.Type), tag)
+		g.line("\t%s %s `json:%q`", fieldName, g.goType(f.Type), tag)
 	}
 	g.line("}")
 	g.line("")
@@ -424,40 +412,36 @@ type methodSig struct {
 	noRequest bool
 }
 
-func (m methodSig) handlerType() string {
-	switch {
-	case m.raw && m.noRequest:
-		return "func(context.Context, *plug.RawStream) error"
-	case m.raw:
-		return fmt.Sprintf("func(context.Context, %s, *plug.RawStream) error", m.request)
-	case m.noRequest && m.void:
-		return "func(context.Context) error"
-	case m.noRequest:
-		return fmt.Sprintf("func(context.Context) (%s, error)", m.response)
-	case m.void:
-		return fmt.Sprintf("func(context.Context, %s) error", m.request)
-	default:
-		return fmt.Sprintf("func(context.Context, %s) (%s, error)", m.request, m.response)
+func (m methodSig) results() string {
+	if m.void || m.raw {
+		return "error"
 	}
+	return "(" + m.response + ", error)"
+}
+
+func (m methodSig) handlerType() string {
+	params := "context.Context"
+	if !m.noRequest {
+		params += ", " + m.request
+	}
+	if m.raw {
+		params += ", *plug.RawStream"
+	}
+	return "func(" + params + ") " + m.results()
 }
 
 func (m methodSig) clientHeader() string {
-	switch {
-	case m.noRequest && m.void:
-		return fmt.Sprintf("func (c *Client) %s(ctx context.Context) error {", m.name)
-	case m.noRequest:
-		return fmt.Sprintf("func (c *Client) %s(ctx context.Context) (%s, error) {", m.name, m.response)
-	case m.void:
-		return fmt.Sprintf("func (c *Client) %s(ctx context.Context, req %s) error {", m.name, m.request)
-	default:
-		return fmt.Sprintf("func (c *Client) %s(ctx context.Context, req %s) (%s, error) {", m.name, m.request, m.response)
+	params := "ctx context.Context"
+	if !m.noRequest {
+		params += ", req " + m.request
 	}
+	return fmt.Sprintf("func (c *Client) %s(%s) %s {", m.name, params, m.results())
 }
 
 func (g *goGenerator) methodSig(m plug.Method) methodSig {
 	var (
 		name     = names.GoMethod(m.Name)
-		raw      = isRaw(m.Response)
+		raw      = plugimpl.MethodIsRaw(m)
 		response string
 	)
 	if !raw {
@@ -521,22 +505,18 @@ func (g *generator) writeMethods() {
 			requestCodec = "plugimpl.VoidCodec"
 		}
 
-		if isRaw(m.Response) {
-			g.line("var %s = plugimpl.NewRawRPC(", name)
-			g.line("\t&Schema,")
-			g.line("\t%s,", methodIDName(m.Name))
-			g.line("\t%s,", requestCodec)
-			g.line("\t%s,", errorsCodec)
-			g.line(")")
-			g.line("")
-			continue
+		raw := plugimpl.MethodIsRaw(m)
+		rpc := "NewRPC"
+		if raw {
+			rpc = "NewRawRPC"
 		}
-
-		g.line("var %s = plugimpl.NewRPC(", name)
+		g.line("var %s = plugimpl.%s(", name, rpc)
 		g.line("\t&Schema,")
 		g.line("\t%s,", methodIDName(m.Name))
 		g.line("\t%s,", requestCodec)
-		g.line("\t%s,", g.codec(m.Response))
+		if !raw {
+			g.line("\t%s,", g.codec(m.Response))
+		}
 		g.line("\t%s,", errorsCodec)
 		g.line(")")
 		g.line("")

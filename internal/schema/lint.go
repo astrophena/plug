@@ -8,6 +8,8 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+
+	"go.astrophena.name/plug"
 )
 
 // Lint reports unused declarations and missing documentation in a validated schema.
@@ -35,31 +37,20 @@ func Lint(s *Schema) []error {
 		var (
 			groups = groupConstructors(s)
 			used   = make(map[string]bool)
-			visit  func(typeRef)
+			visit  func(plug.TypeExpr)
 		)
-		visit = func(ref typeRef) {
-			if ref.element != nil {
-				visit(*ref.element)
-				return
-			}
-			if ref.key != nil && ref.value != nil {
-				visit(*ref.key)
-				visit(*ref.value)
-				return
-			}
-			for _, arg := range ref.args {
-				visit(arg)
-			}
-			if isPrimitive(ref.name) || used[ref.name] {
-				return
-			}
-			used[ref.name] = true
-
-			for _, c := range groups[ref.name] {
-				for _, f := range c.fields {
-					visit(f.typ)
+		visit = func(ref plug.TypeExpr) {
+			walkType(&ref, func(t *plug.TypeExpr) {
+				if t.Kind != plug.TypeExprNamed || used[t.Name] {
+					return
 				}
-			}
+				used[t.Name] = true
+				for _, c := range groups[t.Name] {
+					for _, f := range c.fields {
+						visit(f.typ)
+					}
+				}
+			})
 		}
 
 		for _, m := range s.methods {

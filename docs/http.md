@@ -1,17 +1,15 @@
 # HTTP
 
-Plug supports JSON routes (`plughttp`) and native Plug over HTTP Upgrade or WebSocket (`plugupgrade`):
+The same `*plug.Server` can handle JSON requests and native RPCs.
 
 | Interface   | Server                  | Client                                                  |
 | ----------- | ----------------------- | ------------------------------------------------------- |
 | JSON routes | `plughttp.New`          | Generated Go or TypeScript HTTP client, `curl`, `fetch` |
 | Native Plug | `plugupgrade.NewServer` | Native Go client, Purl                                  |
 
-Both call the handlers registered on the same `*plug.Server`.
-
 ## JSON routes
 
-Add an `http` clause to a method in the schema and regenerate bindings:
+Add an `http` clause to the [greeting service](intro.md) and rerun `go generate ./greeting`.
 
 ```plug
 greeting.greet
@@ -21,7 +19,7 @@ greeting.greet
   http GET "/greet/{name}"
 ```
 
-Wire `plughttp.New` onto an `http.Server` after registering handlers on `srv`:
+After registering handlers on `srv`, serve the generated routes on port 8080.
 
 ```go
 api, err := plughttp.New(srv, greeting.HTTPRoutes(srv), plughttp.Options{})
@@ -43,13 +41,17 @@ $ curl http://127.0.0.1:8080/greet/Ada
 "Hello, Ada!"
 ```
 
-`BaseContext` ties HTTP request cancellation to Plug shutdown; shut down `httpSrv` and `srv` separately.
-Set `plughttp.Options.Authenticate` or attach a principal with `plug.WithPrincipal` in middleware;
-`srv`'s authorizer checks restricted methods.
+With this `BaseContext`, shutting down Plug cancels HTTP requests.
+Shut down both `httpSrv` and `srv`.
+
+Identify callers with `plughttp.Options.Authenticate`
+or have middleware set a principal with `plug.WithPrincipal`.
+The Plug server checks permissions on restricted methods.
 
 ### Generated clients
 
-Generate a standalone Go HTTP client (standard library only) in a separate directory from the native bindings:
+Generate the Go HTTP client in its own directory.
+It uses only the standard library.
 
 ```sh
 $ mkdir -p greetinghttp
@@ -82,7 +84,7 @@ func main() {
 
 `WithHTTPClient` and `WithHeader` configure its transport and default headers.
 
-For TypeScript (`fetch`):
+Generate a TypeScript client that uses `fetch`.
 
 ```sh
 $ go tool plug generate -ts -o greeting.ts greeting/schema.plug
@@ -95,21 +97,26 @@ const c = new Client("http://127.0.0.1:8080");
 console.log(await c.greet({ name: "Ada" }));
 ```
 
-TypeScript errors put schema fields in `details`; a required string `message` field also sets `Error.message`.
+TypeScript errors expose schema fields in `details`.
+A required string field named `message` also sets `Error.message`.
 
 ### Route patterns
 
-Paths follow `net/http.ServeMux` rules: they start with `/`, have no query or fragment, and reject duplicate or ambiguous routes.
+Paths must start with `/` and contain no query or fragment.
+Plug rejects duplicate and ambiguous routes using `net/http.ServeMux` rules.
 Each `{name}` placeholder matches a single path segment for a scalar or newtype field and must be unique.
-A trailing `{name...}` captures the rest of the path (including slashes) for a `string` or string-newtype field;
-an optional wildcard may be omitted to match the root.
+A trailing `{name...}` captures the rest of the path, including slashes.
+It requires a `string` or string newtype.
+Omit an optional wildcard to match the root.
 Clients escape each wildcard segment separately and escape ordinary `{name}` values as one segment.
 
 ### Requests
 
 For `GET` and `DELETE`, fields come from the path and query and must be scalars, scalar newtypes, or lists of them.
 Repeat query parameters for lists and omit absent optional values.
-Scalar parameters take a single value: base64 (standard padded) for `bytes`, RFC 3339 (`time.RFC3339Nano`) for `time`, decimal for integers, and `true`/`false` for `bool`.
+Pass each scalar once.
+Use standard padded base64 for `bytes`, RFC 3339 (`time.RFC3339Nano`) for `time`,
+decimal for integers, and `true` or `false` for `bool`.
 
 Other verbs accept a JSON object (an empty body sets no fields).
 Query values override body fields, and path values override both.
@@ -118,7 +125,8 @@ Duplicate JSON keys, trailing values, missing required fields, unknown fields, a
 
 ### JSON values
 
-Records use schema field names as keys; sums add `"type"` with the constructor name:
+Records use schema field names as keys.
+Sums add `"type"` with the constructor name.
 
 ```json
 { "id": 42, "name": "Ada" }
@@ -131,17 +139,18 @@ Records use schema field names as keys; sums add `"type"` with the constructor n
 | `bool`, `string`       | Boolean, string                                            |
 | Integers, `f64`        | Number                                                     |
 | Newtype                | Underlying scalar                                          |
-| `bytes`                | Base64 string; empty or nil uses `""`                      |
+| `bytes`                | Base64 string (`""` for empty or nil)                       |
 | `time`                 | RFC 3339 string with optional fractional seconds and offsets |
-| `list<T>`              | Array; empty or nil uses `[]`, including nested lists      |
-| `map<K, V>`            | Object with stringified keys; empty or nil uses `{}`       |
-| Absent optional field  | Omitted; omission or `null` on input means absence         |
+| `list<T>`              | Array (`[]` for empty or nil, including nested lists)       |
+| `map<K, V>`            | Object with string keys (`{}` for empty or nil)             |
+| Absent optional field  | Omit on output, omit or use `null` on input                 |
 | Present optional value | Contained value, including `0`, `false`, `""`, and `[]`    |
 
 Use `encoding/json/v2` with generated Go values.
-Go preserves the full 64-bit integer range; TypeScript uses `number`.
-Go HTTP clients keep unknown response constructors as raw JSON objects;
-native Go bindings encode unknown wire constructors as `{"type":"unknown","constructorID":123,"payload":"AA=="}`.
+Go preserves the full 64-bit integer range.
+TypeScript uses `number` and may lose precision.
+Go HTTP clients keep unknown response constructors as raw JSON objects.
+Native Go bindings encode unknown wire constructors as `{"type":"unknown","constructorID":123,"payload":"AA=="}`.
 
 ### Responses and errors
 
@@ -156,13 +165,13 @@ In Go, a non-void response with an `HTTPStatus() int` method can choose a status
 Generated clients treat non-2xx statuses as errors.
 Use a 2xx status that allows a JSON body when returning a value to those clients.
 
-Declared errors put their constructor name in `code` and schema fields in `details`:
+For a declared error, `code` names the constructor and `details` holds its fields.
 
 ```json
 { "code": "notFound", "message": "notFound: id=42", "details": { "id": 42 } }
 ```
 
-Protocol errors omit `details`:
+Protocol errors include only `code` and `message`.
 
 | Code                | Status |
 | ------------------- | ------ |
@@ -174,7 +183,8 @@ Protocol errors omit `details`:
 
 ## Native Plug over HTTP
 
-`plugupgrade.NewServer` accepts HTTP Upgrade and WebSocket on the same endpoint:
+To serve native RPCs alongside JSON routes, import `go.astrophena.name/plug/plugupgrade`
+and register both handlers before calling `ListenAndServe`.
 
 ```go
 upgrade, err := plugupgrade.NewServer(srv, plugupgrade.Options{})
@@ -187,24 +197,30 @@ mux.Handle("/", api)
 httpSrv.Handler = mux
 ```
 
-Set `plugupgrade.Options.Authenticate` or attach a principal in the request context;
-`srv`'s native authenticator (if configured) and authorizer still apply.
+Run `go mod tidy` to fetch the transport dependencies, then restart the server.
+Set `plugupgrade.Options.Authenticate` or attach a principal to the request context.
+Plug still runs its configured native authenticator and authorizer.
 
-Connect with Purl (`http`, `https`, `ws`, or `wss`) or pass a `plugupgrade.Dialer` to `plug.DialFunc`:
+Purl uses HTTP/1.1 Upgrade for `http` and `https`, and WebSocket for `ws` and `wss`.
 
 ```sh
 $ purl http://127.0.0.1:8080/plug
 $ purl ws://127.0.0.1:8080/plug
 ```
 
+In Go, pass a `plugupgrade.Dialer` to `plug.DialFunc`.
+
 ```go
 d := new(plugupgrade.Dialer)
 c, err := plug.DialFunc(ctx, func(ctx context.Context) (net.Conn, error) {
 	return d.DialContext(ctx, "http://127.0.0.1:8080/plug")
 }, &greeting.Schema, plug.ClientOptions{})
+if err != nil {
+	log.Fatal(err)
+}
+defer c.Close()
 ```
 
-`http`/`https` use HTTP/1.1 Upgrade; `ws`/`wss` use WebSocket.
 `http.Server.Shutdown` does not manage hijacked connections, so call `plugupgrade.Server.Shutdown` too.
 For raw streams over WebSocket and the byte-stream mapping, see the [protocol](protocol.md#websocket-transport).
 

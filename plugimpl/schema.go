@@ -156,35 +156,59 @@ func OptionalType(expr TypeExpr) TypeExpr {
 }
 
 // String formats t in schema syntax.
-func (t TypeExpr) String() string {
-	var base string
+func (t TypeExpr) String() string { return t.format(false) }
+
+// CanonicalTypeExpr formats t for wire IDs and pipeline splices.
+func CanonicalTypeExpr(t TypeExpr) string { return t.format(true) }
+
+func (t TypeExpr) format(wire bool) string {
+	sep := ", "
+	if wire {
+		sep = ","
+	}
+
+	base := t.Name
 	switch t.Kind {
 	case TypeExprList:
+		var elem string
 		if t.Element != nil {
-			base = "list<" + t.Element.String() + ">"
-		} else {
-			base = "list<>"
+			elem = t.Element.format(wire)
 		}
+		if wire && elem == "" {
+			return ""
+		}
+		base = "list<" + elem + ">"
 	case TypeExprMap:
 		var k, v string
 		if t.Key != nil {
-			k = t.Key.String()
+			k = t.Key.format(wire)
 		}
 		if t.Value != nil {
-			v = t.Value.String()
+			v = t.Value.format(wire)
 		}
-		base = "map<" + k + ", " + v + ">"
+		if wire && (k == "" || v == "") {
+			return ""
+		}
+		base = "map<" + k + sep + v + ">"
 	case TypeExprNamed:
-		base = t.Name
+		if wire && base == "" {
+			return ""
+		}
 		if len(t.TypeArgs) > 0 {
 			args := make([]string, len(t.TypeArgs))
 			for i, arg := range t.TypeArgs {
-				args[i] = arg.String()
+				args[i] = arg.format(wire)
+				if wire && args[i] == "" {
+					return ""
+				}
 			}
-			base += "<" + strings.Join(args, ", ") + ">"
+			base += "<" + strings.Join(args, sep) + ">"
 		}
+	case TypeExprPrimitive, TypeExprTypeParam:
 	default:
-		base = t.Name
+		if wire {
+			return ""
+		}
 	}
 	if t.Optional {
 		return base + "?"

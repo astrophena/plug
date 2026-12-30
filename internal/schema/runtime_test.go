@@ -25,8 +25,9 @@ package x
 category "Items"
 type ID = i64
 item id: ID labels: list<string> = Item
+page items: list<T> = Page<T>
 x.z labels: list<string> -> Item public http POST "/z" http GET "/z"
-x.a -> Item public
+x.a -> Page<Item> public
 `
 	var (
 		s    = mustParse(t, src)
@@ -34,6 +35,7 @@ x.a -> Item public
 		got  = RuntimeSchema(s)
 	)
 	got.Categories[0].Types[0] = "Changed"
+	got.Methods[0].Response.TypeArgs[0].Name = "Changed"
 	got.Methods[1].HTTP[0].Path = "/changed"
 	got.Types[1].Constructors[0].Fields[1].Type.Element.Name = "bytes"
 

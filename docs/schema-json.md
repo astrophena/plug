@@ -1,14 +1,17 @@
 # Schema JSON export (version 1)
 
-`plug generate -json` exports resolved types, wire IDs, handshake hashes, and formatted schema text so tools and generators do not need to parse `.plug` files or compute identity hashes.
+Use `plug generate -json` to get resolved types, IDs, and hashes
+without parsing a schema yourself.
 
 ```sh
 $ go tool plug generate -json -o greeting.json greeting/schema.plug
 ```
 
-Output is UTF-8 JSON with two-space indentation, a trailing newline, and `snake_case` keys.
-All listed properties are always present (`[]` for empty arrays); `type_params` on types and `name`, `element`, `key`, `value`, and `type_args` on type expressions are conditional.
-Check `format_version` and `protocol_version` before reading, and ignore unknown properties within a supported `format_version`.
+The output uses UTF-8, two-space indentation, a final newline, and `snake_case` keys.
+Empty arrays are `[]`.
+Only `type_params` and the kind-specific type expression fields can be absent.
+Check `format_version` and `protocol_version` before reading the rest.
+Ignore unknown properties in a supported version.
 
 ## Service object
 
@@ -27,8 +30,12 @@ Check `format_version` and `protocol_version` before reading, and ignore unknown
 | `categories`       | array  | `{name, documentation, types, methods}` objects                |
 | `methods`          | array  | Method objects                                                 |
 
-Decode `family` and `fingerprint` to 32 bytes and send the first 16 in a call hello; encode `id` fields as `u32le` (see [schema identity](protocol.md#schema-identity)).
-Permissions, types, methods, constructors, and category member lists are sorted by name; HTTP bindings are sorted by verb, then path; categories keep source order; fields keep declaration (wire) order.
+For a call hello, send the first 16 bytes of each decoded hash.
+Encode IDs as `u32le` (see [schema identity](protocol.md#schema-identity)).
+
+Categories keep source order and fields keep wire order.
+HTTP bindings sort by verb, then path.
+Permissions, types, methods, constructors, and category members sort by name.
 Documentation uses normalized [Go doc syntax](schema.md#documentation-and-linting) without comment markers or a trailing newline.
 
 ## Types and fields
@@ -39,17 +46,26 @@ Documentation uses normalized [Go doc syntax](schema.md#documentation-and-lintin
 | `type_params`   | array   | Type parameter names (omitted when non-generic) |
 | `documentation` | string  | Type doc, or `""`                              |
 | `kind`          | string  | `"newtype"`, `"record"`, or `"sum"`            |
-| `underlying`    | string  | Base scalar for a newtype; otherwise `""`      |
+| `underlying`    | string  | Base scalar for a newtype, `""` otherwise       |
 | `error`         | boolean | `true` for declared error types                |
 | `constructors`  | array   | Constructor objects (`[]` for a newtype)       |
 
 In a schema with no methods, a constructor with `httpStatus` marks its type as an error type.
-Each constructor has `name`, `documentation`, `id`, `fields`, and `http_status` (`0` when unset; [HTTP](http.md#responses-and-errors) defaults to 400).
+Each constructor has `name`, `documentation`, `id`, `fields`, and `http_status`.
+An unset status is `0` in JSON and defaults to 400 for [HTTP errors](http.md#responses-and-errors).
 Each field has `name`, `documentation`, and `type`.
 
-Every type expression has `kind` and `optional`:
-`"primitive"` and `"type_param"` include `name`; `"named"` includes `name` and optional `type_args`; `"list"` includes `element`; `"map"` includes `key` and `value`.
-For example, `list<User>?`:
+Every type expression has `kind` and `optional`.
+The kind determines the remaining fields.
+
+| Kind | Fields |
+| --- | --- |
+| `primitive`, `type_param` | `name` |
+| `named` | `name`, plus `type_args` for generic types |
+| `list` | `element` |
+| `map` | `key`, `value` |
+
+For example, `list<User>?` has an optional list and a required element.
 
 ```json
 {
