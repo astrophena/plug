@@ -11,7 +11,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/rivo/uniseg v0.4.7
 	go.astrophena.name/base v0.26.2
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.49.0
 )
@@ -33,8 +33,8 @@ require (
 	golang.org/x/exp/typeparams v0.0.0-20260820142414-ca536658362e // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
-	golang.org/x/tools v0.52.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	honnef.co/go/tools v0.8.2 // indirect
 )
 
