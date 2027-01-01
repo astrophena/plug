@@ -7,13 +7,16 @@ Plug generates RPC bindings, checks schemas, and serves API documentation.
 
 # Generate bindings
 
-	$ plug generate [-check] [-http-client|-ts|-json] -o OUTPUT SCHEMA.plug
+	$ plug generate [-check] [-http-client|-ts|-json] [-ts-target all|client|server] [-ts-package PKG] -o OUTPUT SCHEMA.plug
 
 The default output is native Go bindings.
 
-Choose -http-client for a standalone Go HTTP client, -ts for TypeScript types
-and a fetch client, or -json for resolved types, wire IDs, and schema hashes.
+Choose -http-client for a standalone Go HTTP client,
+-ts for TypeScript client and server bindings importing @astrophena/plug,
+or -json for resolved types, wire IDs, and schema hashes.
 The Go HTTP client uses only the standard library.
+Use -ts-target to emit only client or server bindings,
+and -ts-package to change the imported runtime package name.
 
 Plug replaces the output file atomically.
 Use -o - to write to stdout.

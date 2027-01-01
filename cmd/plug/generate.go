@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -24,7 +25,9 @@ func runGenerate(args []string, stdout io.Writer) error {
 		out        = fs.String("o", "", "generated Go, TypeScript, or JSON output `path`")
 		check      = fs.Bool("check", false, "check that output is up-to-date without writing")
 		httpClient = fs.Bool("http-client", false, "generate Go HTTP client (standard library only)")
-		ts         = fs.Bool("ts", false, "generate TypeScript types and HTTP client")
+		ts         = fs.Bool("ts", false, "generate TypeScript bindings for @astrophena/plug")
+		tsTarget   = fs.String("ts-target", "all", "TypeScript bindings to generate: all, client, or server")
+		tsPackage  = fs.String("ts-package", "@astrophena/plug", "runtime package imported by generated TypeScript")
 		json       = fs.Bool("json", false, "export the resolved schema as JSON")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -32,7 +35,7 @@ func runGenerate(args []string, stdout io.Writer) error {
 	}
 
 	if *out == "" || fs.NArg() != 1 {
-		return fmt.Errorf("%w: usage: plug generate [-check] [-http-client|-ts|-json] -o OUTPUT SCHEMA.plug", cli.ErrInvalidArgs)
+		return fmt.Errorf("%w: usage: plug generate [-check] [-http-client|-ts|-json] [-ts-target all|client|server] [-ts-package PKG] -o OUTPUT SCHEMA.plug", cli.ErrInvalidArgs)
 	}
 	if *check && *out == "-" {
 		return fmt.Errorf("%w: cannot use -check with stdout output", cli.ErrInvalidArgs)
@@ -42,6 +45,25 @@ func runGenerate(args []string, stdout io.Writer) error {
 	}
 	if *json && (*httpClient || *ts) {
 		return fmt.Errorf("%w: cannot combine -json with -http-client or -ts", cli.ErrInvalidArgs)
+	}
+	var usedTSOption bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ts-target" || f.Name == "ts-package" {
+			usedTSOption = true
+		}
+	})
+	if usedTSOption && !*ts {
+		return fmt.Errorf("%w: -ts-target and -ts-package require -ts", cli.ErrInvalidArgs)
+	}
+	if *ts {
+		switch generate.TypeScriptTarget(*tsTarget) {
+		case generate.TypeScriptAll, generate.TypeScriptClient, generate.TypeScriptServer:
+		default:
+			return fmt.Errorf("%w: invalid -ts-target %q (want all, client, or server)", cli.ErrInvalidArgs, *tsTarget)
+		}
+		if *tsPackage == "" {
+			return fmt.Errorf("%w: -ts-package cannot be empty", cli.ErrInvalidArgs)
+		}
 	}
 
 	path := fs.Arg(0)
@@ -58,7 +80,10 @@ func runGenerate(args []string, stdout io.Writer) error {
 	case *httpClient:
 		data, err = generate.GoHTTPClient(sch)
 	case *ts:
-		data, err = generate.TypeScript(sch)
+		data, err = generate.TypeScriptWithOptions(sch, generate.TypeScriptOptions{
+			Target:  generate.TypeScriptTarget(*tsTarget),
+			Package: *tsPackage,
+		})
 	case *json:
 		data, err = generate.JSON(sch)
 	default:
