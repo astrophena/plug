@@ -230,6 +230,96 @@ func TestClientCompression(t *testing.T) {
 	})
 }
 
+func TestClientMaxFrameSize(t *testing.T) {
+	t.Run("oversized client request", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s, m := echoServer(t, nil, ServerOptions{})
+			c := connect(t, s, ClientOptions{
+				Limits: Limits{MaxFrameSize: 32},
+			})
+
+			_, err := c.Call(t.Context(), m, strings.Repeat("x", 64))
+			if err == nil || !strings.Contains(err.Error(), "exceeds maximum") {
+				t.Fatalf("Call() = %v; want size limit error", err)
+			}
+			testutil.AssertEqual(t, c.Err(), nil)
+
+			got, err := c.Call(t.Context(), m, "ok")
+			if err != nil {
+				t.Fatalf("Call() after oversized request: %v", err)
+			}
+			testutil.AssertEqual(t, got, "ok")
+		})
+	})
+
+	t.Run("oversized server response", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s, m := echoServer(t, func(_ context.Context, v string) (string, error) {
+				if v == "big" {
+					return strings.Repeat("y", 128), nil
+				}
+				return v, nil
+			}, ServerOptions{
+				Limits: Limits{MaxFrameSize: 32},
+			})
+			c := connect(t, s, ClientOptions{})
+
+			_, err := c.Call(t.Context(), m, "big")
+			checkError(t, err, ErrorInternal, "encode test.echo")
+			testutil.AssertEqual(t, c.Err(), nil)
+
+			got, err := c.Call(t.Context(), m, "ok")
+			if err != nil {
+				t.Fatalf("Call() after oversized response: %v", err)
+			}
+			testutil.AssertEqual(t, got, "ok")
+		})
+	})
+
+	t.Run("oversized server application error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sch := echoSchema("string")
+			errCodec := plugimpl.ErrorCodec{
+				Encode: func(e *plugimpl.Encoder, err error) (uint32, bool) {
+					var target *oversizedAppError
+					if !errors.As(err, &target) {
+						return 0, false
+					}
+					plugimpl.StringCodec.Encode(e, target.msg)
+					return 0x1234, true
+				},
+			}
+			m := plugimpl.NewRPC(sch, 1, plugimpl.StringCodec, plugimpl.StringCodec, errCodec)
+			s := newServer(t, sch, ServerOptions{
+				Limits: Limits{MaxFrameSize: 32},
+			})
+			if err := s.RegisterHandlers(plugimpl.NewHandler(m, func(_ context.Context, v string) (string, error) {
+				if v == "err" {
+					return "", &oversizedAppError{msg: strings.Repeat("e", 128)}
+				}
+				return v, nil
+			}, "Echo")); err != nil {
+				t.Fatal(err)
+			}
+			c := connect(t, s, ClientOptions{})
+
+			_, err := c.Call(t.Context(), m, "err")
+			checkError(t, err, ErrorInternal, "encode test.echo")
+			testutil.AssertEqual(t, c.Err(), nil)
+
+			got, err := c.Call(t.Context(), m, "ok")
+			if err != nil {
+				t.Fatalf("Call() after oversized application error: %v", err)
+			}
+			testutil.AssertEqual(t, got, "ok")
+		})
+	})
+}
+
+type oversizedAppError struct{ msg string }
+
+func (e *oversizedAppError) Error() string { return e.msg }
+
 func TestDialFallback(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, m := echoServer(t, nil, ServerOptions{})

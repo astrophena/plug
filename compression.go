@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -17,7 +18,13 @@ const (
 	zstdWindowSize       = 1 << 20
 )
 
+type compressionPool struct {
+	encoders sync.Pool
+	decoders sync.Pool
+}
+
 type frameCompression struct {
+	pool    *compressionPool
 	encoder *zstd.Encoder
 	decoder *zstd.Decoder
 }
@@ -26,8 +33,14 @@ func (c *frameCompression) compress(dst, payload []byte) ([]byte, error) {
 	if len(payload) < compressionThreshold {
 		return dst[:0], nil
 	}
-	if c.encoder == nil {
-		encoder, err := zstd.NewWriter(nil,
+
+	enc := c.encoder
+	if c.pool != nil {
+		enc, _ = c.pool.encoders.Get().(*zstd.Encoder)
+	}
+	if enc == nil {
+		var err error
+		enc, err = zstd.NewWriter(nil,
 			zstd.WithEncoderLevel(zstd.SpeedFastest),
 			zstd.WithWindowSize(zstdWindowSize),
 			zstd.WithEncoderConcurrency(1),
@@ -35,11 +48,17 @@ func (c *frameCompression) compress(dst, payload []byte) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("plug: initialize zstd: %w", err)
 		}
-		c.encoder = encoder
+		if c.pool == nil {
+			c.encoder = enc
+		}
 	}
+	if c.pool != nil {
+		defer c.pool.encoders.Put(enc)
+	}
+
 	// A nonempty destination avoids zstd's input-sized allocation.
 	dst = binary.AppendUvarint(dst[:0], uint64(len(payload)))
-	return c.encoder.EncodeAll(payload, dst), nil
+	return enc.EncodeAll(payload, dst), nil
 }
 
 func (c *frameCompression) decompress(payload []byte, maximum uint64) ([]byte, error) {
@@ -50,8 +69,14 @@ func (c *frameCompression) decompress(payload []byte, maximum uint64) ([]byte, e
 	if size == 0 || size > maximum {
 		return nil, fmt.Errorf("plug: decompressed payload size %d exceeds maximum %d", size, maximum)
 	}
-	if c.decoder == nil {
-		decoder, err := zstd.NewReader(nil,
+
+	dec := c.decoder
+	if c.pool != nil {
+		dec, _ = c.pool.decoders.Get().(*zstd.Decoder)
+	}
+	if dec == nil {
+		var err error
+		dec, err = zstd.NewReader(nil,
 			zstd.WithDecodeAllCapLimit(true),
 			zstd.WithDecoderMaxMemory(math.MaxUint32),
 			zstd.WithDecoderMaxWindow(zstdWindowSize),
@@ -60,9 +85,15 @@ func (c *frameCompression) decompress(payload []byte, maximum uint64) ([]byte, e
 		if err != nil {
 			return nil, fmt.Errorf("plug: initialize zstd: %w", err)
 		}
-		c.decoder = decoder
+		if c.pool == nil {
+			c.decoder = dec
+		}
 	}
-	result, err := c.decoder.DecodeAll(payload[n:], make([]byte, 0, int(size)))
+	if c.pool != nil {
+		defer c.pool.decoders.Put(dec)
+	}
+
+	result, err := dec.DecodeAll(payload[n:], make([]byte, 0, int(size)))
 	if err != nil {
 		return nil, fmt.Errorf("plug: decompress frame: %w", err)
 	}

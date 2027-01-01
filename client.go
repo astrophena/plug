@@ -155,6 +155,10 @@ func (c *Client) nextRequestID() uint64 {
 func (c *Client) call(ctx context.Context, req clientRequest) (frame, error) {
 	id := c.nextRequestID()
 	req.frame.requestID = id
+	if err := checkFrameSize(req.frame, c.limits.MaxFrameSize); err != nil {
+		req.release()
+		return frame{}, err
+	}
 	pending := c.pendingPool.Get().(chan frame)
 	if err := c.addPending(id, pending); err != nil {
 		c.pendingPool.Put(pending)

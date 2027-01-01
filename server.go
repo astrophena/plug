@@ -34,7 +34,9 @@ type Server struct {
 	handlers   map[uint32]*handlerEntry
 	sealed     atomic.Bool
 
-	shutdownMu   sync.Mutex
+	compressionPool compressionPool
+
+	shutdownMu   sync.RWMutex
 	shuttingDown bool
 	shutdownDone chan struct{}
 	serverCtx    context.Context
@@ -124,8 +126,8 @@ func (s *Server) finishConnectionCall(cancel context.CancelFunc) {
 }
 
 func (s *Server) addActiveCall() error {
-	s.shutdownMu.Lock()
-	defer s.shutdownMu.Unlock()
+	s.shutdownMu.RLock()
+	defer s.shutdownMu.RUnlock()
 
 	if s.shuttingDown {
 		return fmt.Errorf("plug: server is shutting down")
@@ -359,7 +361,7 @@ func (s *Server) rejectHandshake(ctx context.Context, conn net.Conn, status hand
 }
 
 func (s *Server) acceptClient(ctx context.Context, conn net.Conn) (acceptedConn, error) {
-	var principal Principal
+	principal, _ := PrincipalFromContext(ctx)
 	if s.security.Authenticate != nil {
 		var err error
 		principal, err = s.security.Authenticate(ctx, conn)
@@ -424,6 +426,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 
 	r := bufio.NewReaderSize(conn, 32*1024)
 	f := newFramer(conn, r, s.limits, compression)
+	f.compression.pool = &s.compressionPool
 	defer f.close()
 	calls := newConnCalls(s.limits.MaxConcurrentCalls, s.limits.MaxConcurrentPipelines)
 
@@ -446,13 +449,13 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 			break
 		}
 		if fr.requestID == 0 {
-			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, Principal{}, "request uses reserved ID zero")
+			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, principal, "request uses reserved ID zero")
 			break
 		}
 
 		if fr.kind == frameCancel {
 			if len(fr.payload) != 0 {
-				serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, Principal{}, "cancel frame has a payload")
+				serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, principal, "cancel frame has a payload")
 				break
 			}
 			calls.cancel(fr.requestID)
@@ -471,7 +474,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 			continue
 		}
 		if fr.kind != frameRequest {
-			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, Principal{}, fmt.Sprintf("client sent invalid frame kind %d", fr.kind))
+			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, principal, fmt.Sprintf("client sent invalid frame kind %d", fr.kind))
 			break
 		}
 		requests++
@@ -522,7 +525,7 @@ func (s *Server) serveFrames(ctx context.Context, conn net.Conn, principal Princ
 		if !calls.add(fr.requestID, call) {
 			calls.releaseSlot()
 			s.finishConnectionCall(cancel)
-			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, Principal{}, "duplicate active request ID")
+			serveErr = s.rejectFrame(ctx, f, fr.requestID, Method{}, principal, "duplicate active request ID")
 			break
 		}
 
@@ -565,7 +568,7 @@ func (s *Server) serveCall(
 	defer s.activeCalls.Done()
 	defer calls.releaseSlot()
 	result := invokeSafely(func() callResult {
-		return s.invokeFramed(ctx, entry, payload)
+		return s.invokeFramed(ctx, id, entry, payload, false)
 	})
 	defer result.release()
 

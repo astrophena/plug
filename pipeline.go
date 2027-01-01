@@ -254,7 +254,7 @@ func (p *Pipeline) Do(ctx context.Context) error {
 		pipelineID = p.client.nextRequestID()
 		specs      = make([]pipelineStepSpec, len(p.steps))
 		idToStep   = make(map[uint64]*pipelineStep, len(p.steps))
-		results    = make(chan frame, len(p.steps))
+		results    = make(chan frame, len(p.steps)+1)
 	)
 	for i, step := range p.steps {
 		id := p.client.nextRequestID()
@@ -267,51 +267,83 @@ func (p *Pipeline) Do(ctx context.Context) error {
 		idToStep[id] = step
 	}
 
-	payload, err := encodePipelinePayload(specs, p.client.limits.MaxFrameSize, p.client.limits.MaxPipelineOps)
+	var idBuf [binary.MaxVarintLen64]byte
+	headerSize := uint64(1 + binary.PutUvarint(idBuf[:], pipelineID))
+	if headerSize >= uint64(p.client.limits.MaxFrameSize) {
+		return fmt.Errorf("plug: frame size %d exceeds maximum %d", headerSize, p.client.limits.MaxFrameSize)
+	}
+	payload, err := encodePipelinePayload(specs, uint32(uint64(p.client.limits.MaxFrameSize)-headerSize), p.client.limits.MaxPipelineOps)
 	if err != nil {
 		return err
 	}
 
+	if err := p.client.addPending(pipelineID, results); err != nil {
+		return err
+	}
 	for i, spec := range specs {
 		if err := p.client.addPending(spec.requestID, results); err != nil {
+			p.client.takePending(pipelineID)
 			for j := range i {
 				p.client.takePending(specs[j].requestID)
 			}
 			return err
 		}
 	}
-	removeAll := func() {
+	defer func() {
+		p.client.takePending(pipelineID)
 		for _, spec := range specs {
 			p.client.takePending(spec.requestID)
 		}
-	}
+	}()
 
 	if err := p.client.send(ctx, clientRequest{
 		frame: frame{kind: framePipeline, requestID: pipelineID, payload: payload},
 	}); err != nil {
-		removeAll()
 		return err
 	}
 
 	for range len(p.steps) {
 		select {
 		case fr := <-results:
+			if fr.requestID == pipelineID {
+				return p.reject(fr)
+			}
 			step := idToStep[fr.requestID]
 			if protocolErr := step.finish(fr, p.client.limits); protocolErr != nil {
-				removeAll()
 				p.client.shutdown(protocolErr)
 				return protocolErr
 			}
 		case <-ctx.Done():
-			removeAll()
 			p.client.sendCancel(pipelineID)
 			return ctx.Err()
 		case <-p.client.done:
-			removeAll()
-			return p.client.closeErr
+			// Prefer a rejection frame already delivered before the peer closed the connection.
+			for {
+				select {
+				case fr := <-results:
+					if fr.requestID == pipelineID {
+						return p.reject(fr)
+					}
+				default:
+					return p.client.closeErr
+				}
+			}
 		}
 	}
 	return nil
+}
+
+func (p *Pipeline) reject(fr frame) error {
+	if fr.kind != frameProtocolError {
+		err := fmt.Errorf("plug: unexpected pipeline result kind %d", fr.kind)
+		p.client.shutdown(err)
+		return err
+	}
+	err, protocolErr := decodeResultError(Method{}, plugimpl.ErrorCodec{}, fr, Limits{}, "pipeline")
+	if protocolErr {
+		p.client.shutdown(err)
+	}
+	return err
 }
 
 func (p *Pipeline) doSequential(ctx context.Context) error {
@@ -562,7 +594,7 @@ func (s *Server) servePipeline(
 		}
 
 		result := invokeSafely(func() callResult {
-			return s.invokeFramed(stepCtx, entry, payload)
+			return s.invokeFramed(stepCtx, step.requestID, entry, payload, step.suppressResponse)
 		})
 		calls.releaseSlot()
 
@@ -667,6 +699,9 @@ func encodePipelineStep(buf []byte, idx int, step pipelineStepSpec, maxFrameSize
 	}
 	buf = append(buf, flags)
 	buf = binary.AppendUvarint(buf, uint64(len(step.ops)))
+	if uint64(len(buf)) > uint64(maxFrameSize) {
+		return nil, fmt.Errorf("plug: pipeline payload exceeds maximum frame size %d", maxFrameSize)
+	}
 
 	lengthDepth := 0
 	for _, op := range step.ops {

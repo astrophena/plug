@@ -137,8 +137,8 @@ func (r *callResult) observe(s *Server, stats payloadStats) {
 	r.observeCtx = nil
 }
 
-func (s *Server) invokeFramed(ctx context.Context, entry *handlerEntry, payload []byte) callResult {
-	call, request, result, ok := s.beginCall(ctx, entry, payload)
+func (s *Server) invokeFramed(ctx context.Context, requestID uint64, entry *handlerEntry, payload []byte, suppressResponse bool) callResult {
+	call, request, result, ok := s.beginCall(ctx, requestID, entry, payload)
 	if !ok {
 		return result
 	}
@@ -168,6 +168,21 @@ func (s *Server) invokeFramed(ctx context.Context, entry *handlerEntry, payload 
 			fmt.Sprintf("encode %s response: %v", entry.info.Name, err),
 		)
 	}
+	if !suppressResponse {
+		if err := checkFrameSize(frame{
+			kind:      frameResponse,
+			requestID: requestID,
+			payload:   enc.Data(),
+		}, s.limits.MaxFrameSize); err != nil {
+			plugimpl.ReleaseEncoder(enc)
+			return call.internal(
+				StageEncodeResponse,
+				err,
+				duration,
+				fmt.Sprintf("encode %s response: %v", entry.info.Name, err),
+			)
+		}
+	}
 	return call.succeed(callResult{
 		kind:    frameResponse,
 		payload: enc.Data(),
@@ -196,6 +211,7 @@ func protocolResult(code ErrorCode, message string, fatal bool) callResult {
 type callState struct {
 	server       *Server
 	ctx          context.Context
+	requestID    uint64
 	method       *Method
 	principal    Principal
 	hasPrincipal bool
@@ -204,10 +220,12 @@ type callState struct {
 
 func (s *Server) beginCall(
 	ctx context.Context,
+	requestID uint64,
 	entry *handlerEntry,
 	payload []byte,
 ) (callState, any, callResult, bool) {
 	c := s.newCall(ctx, entry.info)
+	c.requestID = requestID
 	request, err := entry.reg.Decode(payload, s.limits.MaxListElements, s.limits.MaxDecodeBytes)
 	if err != nil {
 		return c, request, c.reject(
@@ -264,6 +282,13 @@ func (c *callState) authorize(request any) (callResult, bool) {
 	return callResult{}, true
 }
 
+func (c *callState) protocolError(code ErrorCode, message string, fatal bool) callResult {
+	if c.requestID != 0 {
+		message = fitProtocolErrorMessage(c.requestID, c.server.limits.MaxFrameSize, message)
+	}
+	return protocolResult(code, message, fatal)
+}
+
 func (c *callState) reject(
 	stage ErrorStage,
 	err error,
@@ -272,7 +297,7 @@ func (c *callState) reject(
 	fatal bool,
 ) callResult {
 	c.report(stage, err)
-	return c.complete(protocolResult(code, message, fatal), 0, CallRejected, err)
+	return c.complete(c.protocolError(code, message, fatal), 0, CallRejected, err)
 }
 
 func (c *callState) applicationError(codec plugimpl.ErrorCodec, err error, duration time.Duration) (callResult, bool) {
@@ -292,6 +317,20 @@ func (c *callState) applicationError(codec plugimpl.ErrorCodec, err error, durat
 			fmt.Sprintf("encode %s application error: %v", c.method.Name, encodeErr),
 		), true
 	}
+	if sizeErr := checkFrameSize(frame{
+		kind:      frameApplicationError,
+		requestID: c.requestID,
+		code:      id,
+		payload:   enc.Data(),
+	}, c.server.limits.MaxFrameSize); sizeErr != nil {
+		plugimpl.ReleaseEncoder(enc)
+		return c.internal(
+			StageEncodeResponse,
+			sizeErr,
+			duration,
+			fmt.Sprintf("encode %s application error: %v", c.method.Name, sizeErr),
+		), true
+	}
 	return c.complete(callResult{
 		kind:    frameApplicationError,
 		code:    id,
@@ -302,7 +341,7 @@ func (c *callState) applicationError(codec plugimpl.ErrorCodec, err error, durat
 
 func (c *callState) internal(stage ErrorStage, err error, duration time.Duration, message string) callResult {
 	c.report(stage, err)
-	return c.complete(protocolResult(ErrorInternal, message, false), duration, CallInternalError, err)
+	return c.complete(c.protocolError(ErrorInternal, message, false), duration, CallInternalError, err)
 }
 
 func (c *callState) succeed(result callResult, duration time.Duration) callResult {
