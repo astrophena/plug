@@ -221,6 +221,18 @@ func TestUsage(t *testing.T) {
 			Args:    []string{"generate", "-http-client", "-ts", "-o", "out", "schema.plug"},
 			WantErr: cli.ErrInvalidArgs,
 		},
+		"generate ts-target without ts": {
+			Args:    []string{"generate", "-ts-target", "client", "-o", "out", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate invalid ts-target": {
+			Args:    []string{"generate", "-ts", "-ts-target", "bogus", "-o", "out", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
+		"generate empty ts-package": {
+			Args:    []string{"generate", "-ts", "-ts-package", "", "-o", "out", "schema.plug"},
+			WantErr: cli.ErrInvalidArgs,
+		},
 		"doc missing schema": {
 			Args:    []string{"doc"},
 			WantErr: cli.ErrInvalidArgs,

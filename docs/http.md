@@ -1,11 +1,11 @@
 # HTTP
 
-The same `*plug.Server` can handle JSON requests and native RPCs.
+A single Plug server can handle JSON routes and native RPCs.
 
-| Interface   | Server                  | Client                                                  |
-| ----------- | ----------------------- | ------------------------------------------------------- |
-| JSON routes | `plughttp.New`          | Generated Go or TypeScript HTTP client, `curl`, `fetch` |
-| Native Plug | `plugupgrade.NewServer` | Native Go client, Purl                                  |
+| Interface   | Server                                                      | Client                                                  |
+| ----------- | ----------------------------------------------------------- | ------------------------------------------------------- |
+| JSON routes | `plughttp.New`, `createHTTPHandler`                         | Generated Go or TypeScript HTTP client, `curl`, `fetch` |
+| Native Plug | `plugupgrade.NewServer`, `serveWebSocket`, `createHandler`  | Native Go or TypeScript client, Purl                    |
 
 ## JSON routes
 
@@ -55,7 +55,7 @@ It uses only the standard library.
 
 ```sh
 $ mkdir -p greetinghttp
-$ go tool plug generate -http-client -o greetinghttp/client.go greeting/schema.plug
+$ plug generate -http-client -o greetinghttp/client.go greeting/schema.plug
 ```
 
 The generated package uses the schema's package name.
@@ -84,16 +84,16 @@ func main() {
 
 `WithHTTPClient` and `WithHeader` configure its transport and default headers.
 
-Generate a TypeScript client that uses `fetch`.
+Generate TypeScript bindings (including `HTTPClient`, which uses `fetch`).
 
 ```sh
-$ go tool plug generate -ts -o greeting.ts greeting/schema.plug
+$ plug generate -ts -o greeting.ts greeting/schema.plug
 ```
 
 ```ts
-import { Client } from "./greeting.ts";
+import { HTTPClient } from "./greeting.ts";
 
-const c = new Client("http://127.0.0.1:8080");
+const c = new HTTPClient("http://127.0.0.1:8080");
 console.log(await c.greet({ name: "Ada" }));
 ```
 
@@ -148,7 +148,7 @@ Sums add `"type"` with the constructor name.
 
 Use `encoding/json/v2` with generated Go values.
 Go preserves the full 64-bit integer range.
-TypeScript uses `number` and may lose precision.
+TypeScript preserves the full 64-bit integer range, using `number` for safe integers and `bigint` outside the safe range.
 Go HTTP clients keep unknown response constructors as raw JSON objects.
 Native Go bindings encode unknown wire constructors as `{"type":"unknown","constructorID":123,"payload":"AA=="}`.
 
@@ -221,6 +221,33 @@ if err != nil {
 defer c.Close()
 ```
 
+In TypeScript, connect directly to the WebSocket endpoint with `Client.connect`.
+
+```ts
+import { Client } from "./greeting.ts";
+
+const c = await Client.connect("ws://127.0.0.1:8080/plug");
+try {
+  console.log(await c.greet({ name: "Ada" }));
+} finally {
+  await c.close();
+}
+```
+
+In a Cloudflare Worker, `createHandler` from `@astrophena/plug/cloudflare` serves both `/plug` WebSocket upgrades and JSON routes from the same `createServer` instance
+(use `createHTTPHandler` from `@astrophena/plug/server` for JSON routes alone).
+
+```ts
+import { createHandler } from "@astrophena/plug/cloudflare";
+import { createServer } from "./greeting.ts";
+
+const server = createServer({
+  greet: (_ctx, req) => `Hello, ${req.name}!`,
+});
+
+export default { fetch: createHandler(server) };
+```
+
 `http.Server.Shutdown` does not manage hijacked connections, so call `plugupgrade.Server.Shutdown` too.
 For raw streams over WebSocket and the byte-stream mapping, see the [protocol](protocol.md#websocket-transport).
 
@@ -228,4 +255,4 @@ For raw streams over WebSocket and the byte-stream mapping, see the [protocol](p
 
 `plughttp.NewBrowser` serves HTML reference pages and `/index.md`
 (see the [Go API](https://pkg.go.dev/go.astrophena.name/plug/plughttp#NewBrowser)).
-To preview a schema locally, run `go tool plug doc greeting/schema.plug`.
+To preview a schema locally, run `plug doc greeting/schema.plug`.

@@ -1,0 +1,53 @@
+// interop exercises the JS runtime with the reference implementation.
+package interop version 1
+
+permission data.read
+
+type ItemID = i64
+
+type Choice
+
+left label: string = Choice
+
+right = Choice
+
+item id: ItemID data: bytes labels: list<string> choice: Choice note: string? = Item
+
+type LookupError
+
+denied reason: string = LookupError httpStatus 403
+
+notFound id: ItemID = LookupError httpStatus 404
+
+numbers flag: bool signed: i32 unsigned: u32 large: i64 largest: u64 floating: f64 nested: list<list<u32>> first: string? second: bool? = Numbers
+
+interop.echo item: Item -> Item
+  public
+  http POST "/echo"
+
+interop.files path: string? -> string
+  public
+  http GET "/files/{path...}"
+
+interop.get id: ItemID -> Item
+  throws LookupError
+  requires data.read
+  http GET "/items/{id}"
+
+interop.maybe present: bool -> Item?
+  public
+  http GET "/maybe"
+
+interop.numbers value: Numbers -> Numbers
+  public
+  http POST "/numbers"
+
+interop.ping -> void
+  public
+  http GET "/ping"
+
+interop.raw -> raw
+  throws LookupError
+  public
+
+interop.wait token: string -> string public

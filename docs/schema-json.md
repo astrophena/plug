@@ -4,7 +4,7 @@ Use `plug generate -json` to get resolved types, IDs, and hashes
 without parsing a schema yourself.
 
 ```sh
-$ go tool plug generate -json -o greeting.json greeting/schema.plug
+$ plug generate -json -o greeting.json greeting/schema.plug
 ```
 
 The output uses UTF-8, two-space indentation, a final newline, and `snake_case` keys.

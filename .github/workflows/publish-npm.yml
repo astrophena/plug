@@ -1,0 +1,38 @@
+name: "Publish npm"
+on:
+  push:
+    tags:
+      - "v*"
+permissions:
+  contents: "read"
+  id-token: "write"
+jobs:
+  publish:
+    name: "Publish @astrophena/plug"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Check out"
+        uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+      - name: "Set up Go"
+        uses: "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5" # v7.1.0
+        with:
+          go-version-file: "go.mod"
+          check-latest: true
+      - name: "Set up Node.js"
+        uses: "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+      - name: "Test"
+        run: "go test -race ./internal/js"
+      - name: "Publish"
+        working-directory: "internal/js"
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          npm version "$version" --no-git-tag-version --allow-same-version
+          if [[ "$version" == *-* ]]; then
+            npm publish --tag next
+          else
+            npm publish
+          fi

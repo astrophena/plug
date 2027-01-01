@@ -233,7 +233,7 @@ The [fingerprint](protocol.md#schema-identity) excludes docs and categories.
 Check whether a newer schema can replace an older one in the same package and version.
 
 ```sh
-$ go tool plug check old.plug new.plug
+$ plug check old.plug new.plug
 ```
 
 You can add methods, types, permissions, and HTTP bindings.

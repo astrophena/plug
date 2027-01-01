@@ -1,0 +1,34 @@
+{
+  "item": {
+    "id": 42,
+    "data": "AAEC/w==",
+    "labels": [
+      "one",
+      "two"
+    ],
+    "choice": {
+      "type": "left",
+      "label": "λ"
+    }
+  },
+  "item_wire": "175404000102ff02036f6e650374776f1374044d0302cebb",
+  "numbers": {
+    "flag": true,
+    "signed": -2147483648,
+    "unsigned": 4294967295,
+    "large": -9007199254740991,
+    "largest": 9007199254740991,
+    "floating": 1.25,
+    "nested": [
+      [
+        0,
+        1
+      ],
+      []
+    ],
+    "second": false
+  },
+  "numbers_wire": "2b01ffffffff0fffffffff0ffdffffffffffff1fffffffffffffff0f000000000000f43f0202000100000100",
+  "compressed_large": "KLUv/YRQIAsgAGQAABhhYmMBVAMCNPr/BlwAAAABVAARNP3/AQACXAAAAAFUABI0/f8CAARcAAAAAVQAEjT9/wIABFwAAAABVAASNP3/AgAEXAAAAAFUABI0/f8CAARcAAAAAVQAEjT9/wIABFwAAAABVAASNP3/AgAEXAAAAAFUABI0/f8CAARcAAAAAVQAEjT9/wIABFwAAAABVAASNP3/AgAEXAAAAAFUABI0/f8CAARcAAAAAVQAEjT9/wIABFwAAAABVAASNP3/AgAEXAAAAAFUABI0/f8CAARcAAAAAVQAEjT9/wIABFUAAAABVAASLx0TACCc4fE1",
+  "compressed_large_size": 2100000
+}
