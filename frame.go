@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const (
@@ -196,9 +197,7 @@ func (f *framer) writeFrame(v frame) (payloadStats, error) {
 		}, f.werr
 	}
 
-	stats, err := f.writeLocked(v)
-	f.werr = err
-	return stats, err
+	return f.writeLocked(v)
 }
 
 func (f *framer) writeRequest(requestID uint64, methodID uint32, payload []byte) error {
@@ -234,7 +233,7 @@ func (f *framer) writeProtocolError(requestID uint64, code ErrorCode, message st
 		kind:      frameProtocolError,
 		requestID: requestID,
 		code:      uint32(code),
-		payload:   []byte(strings.ToValidUTF8(message, "")),
+		payload:   []byte(fitProtocolErrorMessage(requestID, f.limits.MaxFrameSize, message)),
 	})
 	return err
 }
@@ -247,33 +246,61 @@ func (f *framer) writeCancel(requestID uint64) error {
 	return err
 }
 
-func (f *framer) writeLocked(v frame) (payloadStats, error) {
-	stats := payloadStats{
-		size: len(v.payload),
-	}
-	codeSize := 0
+func prepareFrameHeader(v frame, maxFrameSize uint32) (headerSize int, requestID [binary.MaxVarintLen64]byte, idLen int, err error) {
+	var codeSize int
 	switch v.kind {
 	case frameRequest, frameApplicationError:
 		codeSize = 4
 	case frameProtocolError:
 		if v.code > math.MaxUint8 {
-			return stats, fmt.Errorf("plug: protocol error code %d exceeds one byte", v.code)
+			return 0, requestID, 0, fmt.Errorf("plug: protocol error code %d exceeds one byte", v.code)
 		}
 		codeSize = 1
 	case frameResponse, frameCancel, framePipeline:
 		if v.code != 0 {
-			return stats, fmt.Errorf("plug: frame kind %d has nonzero code %d", v.kind, v.code)
+			return 0, requestID, 0, fmt.Errorf("plug: frame kind %d has nonzero code %d", v.kind, v.code)
 		}
 	default:
-		return stats, fmt.Errorf("plug: invalid frame kind %d", v.kind)
+		return 0, requestID, 0, fmt.Errorf("plug: invalid frame kind %d", v.kind)
 	}
 
-	var requestID [binary.MaxVarintLen64]byte
-	requestIDSize := binary.PutUvarint(requestID[:], v.requestID)
-	headerSize := 1 + requestIDSize + codeSize
-	logicalSize := uint64(headerSize + len(v.payload))
-	if logicalSize > uint64(f.limits.MaxFrameSize) {
-		return stats, fmt.Errorf("plug: frame size %d exceeds maximum %d", logicalSize, f.limits.MaxFrameSize)
+	idLen = binary.PutUvarint(requestID[:], v.requestID)
+	headerSize = 1 + idLen + codeSize
+	if logicalSize := uint64(headerSize) + uint64(len(v.payload)); logicalSize > uint64(maxFrameSize) {
+		return 0, requestID, 0, fmt.Errorf("plug: frame size %d exceeds maximum %d", logicalSize, maxFrameSize)
+	}
+	return headerSize, requestID, idLen, nil
+}
+
+func checkFrameSize(v frame, maxFrameSize uint32) error {
+	_, _, _, err := prepareFrameHeader(v, maxFrameSize)
+	return err
+}
+
+func fitProtocolErrorMessage(requestID uint64, maxFrameSize uint32, message string) string {
+	message = strings.ToValidUTF8(message, "")
+	var buf [binary.MaxVarintLen64]byte
+	headerSize := uint64(1 + binary.PutUvarint(buf[:], requestID) + 1)
+	if headerSize >= uint64(maxFrameSize) {
+		return ""
+	}
+	maxBytes := int(uint64(maxFrameSize) - headerSize)
+	if len(message) <= maxBytes {
+		return message
+	}
+	for maxBytes > 0 && !utf8.RuneStart(message[maxBytes]) {
+		maxBytes--
+	}
+	return message[:maxBytes]
+}
+
+func (f *framer) writeLocked(v frame) (payloadStats, error) {
+	stats := payloadStats{
+		size: len(v.payload),
+	}
+	headerSize, requestID, requestIDSize, err := prepareFrameHeader(v, f.limits.MaxFrameSize)
+	if err != nil {
+		return stats, err
 	}
 
 	kind := byte(v.kind)
@@ -313,6 +340,7 @@ func (f *framer) writeLocked(v frame) (payloadStats, error) {
 	}
 	f.wbuf = append(f.wbuf, payload...)
 
-	_, err := f.w.Write(f.wbuf)
+	_, err = f.w.Write(f.wbuf)
+	f.werr = err
 	return stats, err
 }

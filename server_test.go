@@ -372,6 +372,47 @@ func TestServerPermissions(t *testing.T) {
 	_, err := c.Call(t.Context(), m, "")
 	checkError(t, err, ErrorUnauthenticated, "authenticated principal")
 }
+
+func TestServerContextPrincipalErrorEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			events = make(chan ErrorEvent, 1)
+			s, _   = echoServer(t, nil, ServerOptions{
+				ReportError: func(_ context.Context, e ErrorEvent) { events <- e },
+			})
+			conn, peer = net.Pipe()
+			done       = make(chan error, 1)
+		)
+		t.Cleanup(func() {
+			peer.Close()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+
+		ctx := WithPrincipal(t.Context(), Principal{Subject: "upgraded"})
+		go func() { done <- s.ServeConn(ctx, conn) }()
+
+		if _, _, err := clientHandshake(t.Context(), peer, s.Schema(), false, false, false); err != nil {
+			t.Fatal(err)
+		}
+		f := newFramer(peer, peer, s.Limits(), false)
+		if err := f.writeRequest(1, 0xdeadbeef, nil); err != nil {
+			t.Fatal(err)
+		}
+		fr, err := f.readFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.AssertEqual(t, fr.kind, frameProtocolError)
+		testutil.AssertEqual(t, ErrorCode(fr.code), ErrorUnimplemented)
+
+		e := <-events
+		testutil.AssertEqual(t, e.Stage, StageUnknownMethod)
+		testutil.AssertEqual(t, e.Principal.Subject, "upgraded")
+	})
+}
+
 func echoSchema(typ string) *Schema {
 	return &Schema{
 		Package:     "test",

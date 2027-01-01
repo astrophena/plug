@@ -179,7 +179,7 @@ func (s *Server) serveRawCall(
 		},
 	}
 	result := invokeSafely(func() callResult {
-		return s.invokeRaw(callCtx, entry, req.payload, stream)
+		return s.invokeRaw(callCtx, req.requestID, entry, req.payload, stream)
 	})
 	defer result.release()
 
@@ -195,8 +195,8 @@ func (s *Server) serveRawCall(
 	return err
 }
 
-func (s *Server) invokeRaw(ctx context.Context, entry *handlerEntry, payload []byte, stream *RawStream) callResult {
-	call, request, result, ok := s.beginCall(ctx, entry, payload)
+func (s *Server) invokeRaw(ctx context.Context, requestID uint64, entry *handlerEntry, payload []byte, stream *RawStream) callResult {
+	call, request, result, ok := s.beginCall(ctx, requestID, entry, payload)
 	if !ok {
 		return result
 	}

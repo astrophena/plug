@@ -254,6 +254,26 @@ func TestFramerWriteError(t *testing.T) {
 	testutil.AssertEqual(t, w.calls, 1)
 }
 
+func TestFramerWriteSizeLimit(t *testing.T) {
+	var (
+		buf bytes.Buffer
+		lim = Limits{MaxFrameSize: 16}
+		w   = newFramer(&buf, nil, lim, false)
+	)
+	if err := w.writeResponse(1, bytes.Repeat([]byte("a"), 32)); err == nil || !strings.Contains(err.Error(), "exceeds maximum") {
+		t.Fatalf("oversized writeResponse() = %v; want size limit", err)
+	}
+	if err := w.writeResponse(2, []byte("ok")); err != nil {
+		t.Fatalf("writeResponse() after size error: %v", err)
+	}
+	got, err := newFramer(nil, bytes.NewReader(buf.Bytes()), lim, false).readFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.AssertEqual(t, got.requestID, uint64(2))
+	testutil.AssertEqual(t, string(got.payload), "ok")
+}
+
 func FuzzReadFrame(f *testing.F) {
 	f.Add([]byte{6, 1, 1, 1, 0, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {

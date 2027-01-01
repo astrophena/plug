@@ -1273,3 +1273,69 @@ func TestExtractWireValueBounds(t *testing.T) {
 		t.Fatalf("missing map key err = %v; want not found", err)
 	}
 }
+
+func TestPipelineRejectionAndSizeLimit(t *testing.T) {
+	t.Run("server rejects pipeline frame", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s, rpcs := newPipelineTestServer(t, ServerOptions{
+				Limits: Limits{MaxPipelineSteps: 1},
+			}, pipeHandlers{})
+			conn, peer := net.Pipe()
+			served := make(chan error, 1)
+			go func() { served <- s.ServeConn(t.Context(), conn) }()
+			c, err := NewClient(t.Context(), peer, s.Schema(), ClientOptions{Pipelines: true})
+			if err != nil {
+				peer.Close()
+				t.Fatal(err)
+			}
+			defer func() {
+				c.Close()
+				<-served
+			}()
+
+			p := c.Pipeline()
+			p.Call(rpcs.echoU32, 1)
+			p.Call(rpcs.echoU32, 2)
+			err = p.Do(t.Context())
+			checkError(t, err, ErrorBadRequest, "out of range")
+		})
+	})
+
+	t.Run("oversized pipeline keeps connection open", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s, rpcs := newPipelineTestServer(t, ServerOptions{}, pipeHandlers{})
+			req := saveNoteReq{Title: strings.Repeat("x", 20)}
+			reqPayload, err := plugimpl.Encode(rpcs.saveNote.Request(), req, DefaultMaxListElements)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wirePayload, err := encodePipelinePayload([]pipelineStepSpec{{
+				requestID: 2,
+				methodID:  rpcs.saveNote.ID(),
+				ops:       []PipelineOp{LiteralOp(reqPayload)},
+			}}, DefaultMaxFrameSize, DefaultMaxPipelineOps)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Allow the payload alone to fit, while header (2 bytes) + payload exceeds MaxFrameSize.
+			c := connect(t, s, ClientOptions{
+				Pipelines: true,
+				Limits:    Limits{MaxFrameSize: uint32(len(wirePayload) + 1)},
+			})
+
+			p := c.Pipeline()
+			p.Call(rpcs.saveNote, req)
+			if err := p.Do(t.Context()); err == nil || !strings.Contains(err.Error(), "exceeds maximum") {
+				t.Fatalf("Do() = %v; want size limit error", err)
+			}
+			testutil.AssertEqual(t, c.Err(), nil)
+
+			got, err := c.Call(t.Context(), rpcs.echoU32, 7)
+			if err != nil {
+				t.Fatalf("Call() after oversized pipeline: %v", err)
+			}
+			testutil.AssertEqual(t, got, uint32(7))
+		})
+	})
+}
