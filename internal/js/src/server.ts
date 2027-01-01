@@ -558,13 +558,13 @@ export class ServerSession {
             this.opts.principal,
             signal,
           )
-          if (group.abort.signal.aborted || this.currentPhase === "closed") {
+          if (group.abort.signal.aborted || this.phase === "closed") {
             break
           }
           if (abort.signal.aborted) continue
           response = encode(method.response, value, this.server.limits)
         } catch (err) {
-          if (group.abort.signal.aborted || this.currentPhase === "closed") {
+          if (group.abort.signal.aborted || this.phase === "closed") {
             break
           }
           if (!abort.signal.aborted) {

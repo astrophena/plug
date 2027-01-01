@@ -26,6 +26,54 @@ jobs:
           package-manager-cache: false
       - name: "Test"
         run: "go test -race ./internal/js"
+      - name: "Build and verify package"
+        working-directory: "internal/js"
+        run: |
+          tools=$(mktemp -d)
+          npm --prefix "$tools" install --no-save typescript @types/node
+          "$tools/node_modules/.bin/tsc" -p tsconfig.build.json \
+            --typeRoots "$tools/node_modules/@types" --types node
+
+          node -e '
+            const fs = require("node:fs")
+            for (const name of fs.readdirSync("dist")) {
+              if (!name.endsWith(".d.ts")) continue
+              const path = `dist/${name}`
+              const src = fs.readFileSync(path, "utf8")
+              fs.writeFileSync(path, src.replace(/(from\s+["'\'']\.\/[^"'\'']+)\.ts(["'\''])/g, "$1.js$2"))
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+            pkg.files = ["dist"]
+            pkg.exports = Object.fromEntries(
+              Object.entries(pkg.exports).map(([key, target]) => {
+                const base = target.replace(/^\.\/src\//, "./dist/").replace(/\.ts$/, "")
+                return [key, { types: `${base}.d.ts`, default: `${base}.js` }]
+              }),
+            )
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n")
+          '
+
+          tarball=$(npm pack --quiet)
+          check=$(mktemp -d)
+          mkdir -p "$check/node_modules/@astrophena/plug"
+          tar -xzf "$tarball" -C "$check/node_modules/@astrophena/plug" --strip-components=1
+          rm -f "$tarball"
+
+          cat <<'EOF' > "$check/check.ts"
+          import { defaultLimits, encode, decode, string, zstd } from "@astrophena/plug/runtime"
+          import { Client, HTTPTransport } from "@astrophena/plug/client"
+          import { Server, createHTTPHandler } from "@astrophena/plug/server"
+          import { connection } from "@astrophena/plug/node"
+          import { connect, upgrade, createHandler } from "@astrophena/plug/cloudflare"
+
+          const wire = encode(string, "ok", defaultLimits)
+          if (decode(string, wire, defaultLimits) !== "ok") throw new Error("codec failed")
+          void [zstd, Client, HTTPTransport, Server, createHTTPHandler, connection, connect, upgrade, createHandler]
+          EOF
+          "$tools/node_modules/.bin/tsc" --ignoreConfig --noEmit --module NodeNext --moduleResolution NodeNext --target ESNext \
+            --strict --typeRoots "$tools/node_modules/@types" --types node "$check/check.ts"
+          node "$check/check.ts"
+          rm -rf "$tools" "$check"
       - name: "Publish"
         working-directory: "internal/js"
         run: |
