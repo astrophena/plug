@@ -42,11 +42,11 @@ export async function connect(
     headers.set("user-agent", "Plug")
   }
   headers.set("upgrade", "websocket")
-  const reply = await (opts.fetch ?? fetch)(target, {
+  const reply = (await (opts.fetch ?? fetch)(target, {
     headers,
     signal: opts.signal,
     redirect: "manual",
-  }) as UpgradeResponse
+  })) as UpgradeResponse
   const socket = reply.webSocket
   if (reply.status !== 101 || !socket) {
     await reply.body?.cancel()

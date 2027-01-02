@@ -62,14 +62,13 @@ test("unsigned varints match the wire format through 64 bits", async (t) => {
 })
 
 test("bounded lengths reject oversized and malformed varints", () => {
-  for (
-    const wire of [
-      [128, 1],
-      [128, 128, 128, 128, 128, 128, 128, 16],
-      [128, 128, 128, 128, 128, 128, 128, 128, 128, 2],
-      [128],
-    ]
-  ) assert.throws(() => new Reader(Uint8Array.from(wire)).size(127), RangeError)
+  for (const wire of [
+    [128, 1],
+    [128, 128, 128, 128, 128, 128, 128, 16],
+    [128, 128, 128, 128, 128, 128, 128, 128, 128, 2],
+    [128],
+  ])
+    assert.throws(() => new Reader(Uint8Array.from(wire)).size(127), RangeError)
   const zero = Uint8Array.from([128, 128, 128, 128, 128, 128, 128, 128, 128, 0])
   assert.equal(new Reader(zero).size(), 0)
 })
@@ -95,16 +94,14 @@ test("writer bounds apply to bytes, IDs, and blocks without losing prior data", 
 })
 
 test("string fast path handles ASCII, non-ASCII, and invalid surrogates", () => {
-  for (
-    const value of [
-      "",
-      "short ascii",
-      "exactly 24 ascii chars!!",
-      "25 ascii chars exceeds!!x",
-      "short λ",
-      "ascii prefix then 🦊",
-    ]
-  ) {
+  for (const value of [
+    "",
+    "short ascii",
+    "exactly 24 ascii chars!!",
+    "25 ascii chars exceeds!!x",
+    "short λ",
+    "ascii prefix then 🦊",
+  ]) {
     const w = new Writer()
     w.string(value)
     const r = new Reader(w.finish())

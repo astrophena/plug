@@ -147,14 +147,12 @@ test("frame buffering handles boundary splits, input reuse, compaction, and grow
 })
 
 test("frame output owns payload bytes across prefix and ID boundaries", () => {
-  for (
-    const [size, id] of [
-      [0, 1n],
-      [127, 127n],
-      [128, 128n],
-      [16384, 0xffff_ffff_ffff_ffffn],
-    ] as const
-  ) {
+  for (const [size, id] of [
+    [0, 1n],
+    [127, 127n],
+    [128, 128n],
+    [16384, 0xffff_ffff_ffff_ffffn],
+  ] as const) {
     const payload = new Uint8Array(size).fill(9)
     const frame: Frame = { kind: 1, id, code: 42, payload }
     const wire = frameBytes(frame, defaultLimits)

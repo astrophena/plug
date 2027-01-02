@@ -28,8 +28,8 @@ import {
   type Method,
   plugMagic,
   protocolFailure,
-  readFrame,
   RemoteError,
+  readFrame,
   type Service,
   UnknownApplicationError,
 } from "./protocol.ts"
@@ -107,16 +107,12 @@ export class Server {
     this.options = options
     this.limits = normalizeLimits(options.limits)
 
-    if (!service.source || !service.source.isWellFormed()) {
-      throw new Error(
-        "server requires canonical schema text of at most 16 MiB",
-      )
+    if (!service.source?.length || !service.source.isWellFormed()) {
+      throw new Error("server requires canonical schema text of at most 16 MiB")
     }
     const source = utf8.encode(service.source)
     if (source.length > 16 * 1024 * 1024) {
-      throw new Error(
-        "server requires canonical schema text of at most 16 MiB",
-      )
+      throw new Error("server requires canonical schema text of at most 16 MiB")
     }
 
     const names = new Set<string>()
@@ -201,10 +197,7 @@ export class Server {
           await this.options.authorize!(ctx, method.permission, req)
         } catch (err) {
           if (err instanceof RemoteError) throw err
-          throw new RemoteError(
-            ErrorCode.PermissionDenied,
-            "permission denied",
-          )
+          throw new RemoteError(ErrorCode.PermissionDenied, "permission denied")
         }
       }
       callSignal.throwIfAborted()
@@ -323,9 +316,8 @@ export class ServerSession {
             this.stepAborts.get(frame.id)?.abort(reason)
           }
         } else if (frame.kind === 1 || frame.kind === 6) {
-          const call = frame.kind === 1
-            ? this.request(frame)
-            : this.pipeline(frame)
+          const call =
+            frame.kind === 1 ? this.request(frame) : this.pipeline(frame)
           if (work) work.push(call)
           else if (first) work = [first, call]
           else first = call
@@ -351,7 +343,7 @@ export class ServerSession {
       throw new Error("invalid Plug magic")
     }
     const flags = header[5]!
-    if ((flags & ~15) || ((flags & 1) && flags !== 1)) {
+    if (flags & ~15 || (flags & 1 && flags !== 1)) {
       throw new Error("invalid hello flags")
     }
 
@@ -359,17 +351,19 @@ export class ServerSession {
     if (!inspection && this.buf.length < 38) return false
     const hello = this.buf.take(inspection ? 6 : 38)
     let status = header[4] !== 1 ? 1 : 0
-    const strict = Boolean(flags & 2) ||
-      Boolean(this.server.options.strictSchema)
+    const strict =
+      Boolean(flags & 2) || Boolean(this.server.options.strictSchema)
     if (
-      !status && !inspection &&
+      !status &&
+      !inspection &&
       (!equal(hello.subarray(6, 22), this.metadata.family.subarray(0, 16)) ||
         (strict &&
           !equal(
             hello.subarray(22, 38),
             this.metadata.fingerprint.subarray(0, 16),
           )))
-    ) status = 2
+    )
+      status = 2
     if (!status && flags & 4 && !this.server.options.compression) status = 3
 
     if (inspection || status) {
@@ -413,7 +407,11 @@ export class ServerSession {
   }
 
   private pipeline(frame: Frame): Promise<void> {
-    let steps
+    let steps: {
+      spec: ReturnType<typeof decodePipeline>[number]
+      method?: Method
+      abort: AbortController
+    }[]
     try {
       if (!this.pipelines) throw new Error("pipeline frame was not negotiated")
       if (this.requestIDActive(frame.id)) {
@@ -492,9 +490,11 @@ export class ServerSession {
           if (abort.signal.aborted) continue
           let depFailure:
             | {
-              dep: number
-              code: typeof ErrorCode.Pipeline | typeof ErrorCode.DependencyFailed
-            }
+                dep: number
+                code:
+                  | typeof ErrorCode.Pipeline
+                  | typeof ErrorCode.DependencyFailed
+              }
             | undefined
           for (const dep of spec.dependencies) {
             const failure = results[dep]!.failure
@@ -504,9 +504,10 @@ export class ServerSession {
             }
           }
           if (depFailure) {
-            const message = depFailure.code === ErrorCode.Pipeline
-              ? "pipeline retained response bytes exceed limit"
-              : `dependency step ${depFailure.dep} failed`
+            const message =
+              depFailure.code === ErrorCode.Pipeline
+                ? "pipeline retained response bytes exceed limit"
+                : `dependency step ${depFailure.dep} failed`
             this.sendError(spec.id, depFailure.code, message)
             continue
           }
@@ -578,7 +579,7 @@ export class ServerSession {
         if (lastUse[i]! > i) {
           if (
             response.length <=
-              this.server.limits.maxPipelineRetainedBytes - retained
+            this.server.limits.maxPipelineRetainedBytes - retained
           ) {
             retained += response.length
             slot.size = response.length
@@ -701,8 +702,8 @@ export class ServerSession {
 
   private callFailure(id: bigint, method: Method, err: unknown): Frame {
     if (err instanceof ApplicationError) {
-      const spec = method.errors.find((e) =>
-        e.id === err.constructorID && e.name === err.code
+      const spec = method.errors.find(
+        (e) => e.id === err.constructorID && e.name === err.code,
       )
       if (spec) {
         return {
@@ -713,7 +714,8 @@ export class ServerSession {
         }
       }
       if (
-        err instanceof UnknownApplicationError && method.errors.length &&
+        err instanceof UnknownApplicationError &&
+        method.errors.length &&
         !method.errors.some((e) => e.id === err.constructorID)
       ) {
         return { kind: 3, id, code: err.constructorID, payload: err.details }
@@ -791,9 +793,12 @@ function compileRoute(method: Method, verb: string, path: string): Route {
       const name = capture[1]!
       const field = method.fields.find((f) => f.name === name)
       if (
-        !field || !field.scalar || field.list || names.has(name) ||
+        !field?.scalar ||
+        field.list ||
+        names.has(name) ||
         (capture[2] && (i !== segments.length - 1 || field.scalar !== "string"))
-      ) throw new Error(`invalid path capture ${name}`)
+      )
+        throw new Error(`invalid path capture ${name}`)
       names.add(name)
       return { kind: capture[2] ? "many" : "one", value: name }
     }
@@ -803,9 +808,12 @@ function compileRoute(method: Method, verb: string, path: string): Route {
   return { method, verb, path, parts }
 }
 
-function routeRelation(a: Route, b: Route): { overlap: boolean; subset: boolean } {
+function routeRelation(
+  a: Route,
+  b: Route,
+): { overlap: boolean; subset: boolean } {
   let subset = true
-  for (let i = 0;; i++) {
+  for (let i = 0; ; i++) {
     const x = a.parts[i]
     const y = b.parts[i]
     if (!x || !y) return { overlap: !x && !y, subset }
@@ -817,7 +825,8 @@ function routeRelation(a: Route, b: Route): { overlap: boolean; subset: boolean 
     if (
       (x.kind === "one" && y.kind === "literal" && y.value === "") ||
       (y.kind === "one" && x.kind === "literal" && x.value === "")
-    ) return { overlap: false, subset: false }
+    )
+      return { overlap: false, subset: false }
     if (x.kind === "one" && y.kind === "literal") subset = false
   }
 }
@@ -883,8 +892,8 @@ function errorResponse(
   limits?: Limits,
 ): Response {
   if (err instanceof ApplicationError) {
-    const spec = method?.errors.find((e) =>
-      e.id === err.constructorID && e.name === err.code
+    const spec = method?.errors.find(
+      (e) => e.id === err.constructorID && e.name === err.code,
     )
     if (spec) {
       const details = spec.codec.json(err.details, limits!, 0)
@@ -898,13 +907,17 @@ function errorResponse(
       )
     }
   }
-  const [status, code] = err instanceof RemoteError
-    ? errorNames[err.code] ?? [500, "internal"]
-    : [500, "internal"]
-  return Response.json({
-    code,
-    message: status === 500 ? "internal server error" : errorMessage(err),
-  }, { status })
+  const [status, code] =
+    err instanceof RemoteError
+      ? (errorNames[err.code] ?? [500, "internal"])
+      : [500, "internal"]
+  return Response.json(
+    {
+      code,
+      message: status === 500 ? "internal server error" : errorMessage(err),
+    },
+    { status },
+  )
 }
 
 /** createHTTPHandler validates routes once and returns a request handler. */
@@ -918,7 +931,7 @@ export function createHTTPHandler(
   }
 
   const routes = server.service.methods.flatMap((m) =>
-    m.http.map((b) => compileRoute(m, b.verb, b.path))
+    m.http.map((b) => compileRoute(m, b.verb, b.path)),
   )
   for (let i = 0; i < routes.length; i++) {
     for (let j = i + 1; j < routes.length; j++) {
@@ -984,9 +997,9 @@ export function createHTTPHandler(
         }
         const verbs = [
           ...new Set(
-            routes.filter((r) => matchRoute(r, segments)).flatMap((r) =>
-              r.verb === "GET" ? ["GET", "HEAD"] : [r.verb]
-            ),
+            routes
+              .filter((r) => matchRoute(r, segments))
+              .flatMap((r) => (r.verb === "GET" ? ["GET", "HEAD"] : [r.verb])),
           ),
         ].sort()
         return new Response(null, {
@@ -1057,9 +1070,8 @@ export function createHTTPHandler(
         server.report(encodeErr, method)
         res = errorResponse(encodeErr)
       }
-      if (
-        !(err instanceof RemoteError) && !(err instanceof ApplicationError)
-      ) server.report(err, method)
+      if (!(err instanceof RemoteError) && !(err instanceof ApplicationError))
+        server.report(err, method)
     }
 
     return req.method === "HEAD" ? new Response(null, res) : res
@@ -1103,10 +1115,13 @@ export async function serveWebSocket(
       onBytes(bytes) {
         const call = session!.feed(bytes)
         work.add(call)
-        call.then(() => work.delete(call), (err) => {
-          work.delete(call)
-          fail(err)
-        })
+        call.then(
+          () => work.delete(call),
+          (err) => {
+            work.delete(call)
+            fail(err)
+          },
+        )
       },
       onClose: () => close(),
       onError: fail,
@@ -1138,36 +1153,41 @@ export async function serveConnection(
 
   const close = (err?: unknown) => {
     session?.close(err)
-    closing ??= Promise.resolve().then(async () => {
-      if (err === undefined) await writes.catch(() => {})
-      try {
-        await conn.close(err)
-      } finally {
-        await reader?.cancel(err).catch(() => {})
-      }
-    }).catch((closeErr) => server.report(closeErr))
+    closing ??= Promise.resolve()
+      .then(async () => {
+        if (err === undefined) await writes.catch(() => {})
+        try {
+          await conn.close(err)
+        } finally {
+          await reader?.cancel(err).catch(() => {})
+        }
+      })
+      .catch((closeErr) => server.report(closeErr))
   }
 
   try {
     reader = conn.readable.getReader()
     writer = conn.writable.getWriter()
-    session = server.session({
-      send(bytes) {
-        if (queued + bytes.length > server.limits.maxQueuedBytes) {
-          throw new RangeError("write queue exceeds limit")
-        }
-        queued += bytes.length
-        writes = writes.then(async () => {
-          await writer!.write(bytes)
-          queued -= bytes.length
-        })
-        writes.catch((err) => {
-          server.report(err)
-          close(err)
-        })
+    session = server.session(
+      {
+        send(bytes) {
+          if (queued + bytes.length > server.limits.maxQueuedBytes) {
+            throw new RangeError("write queue exceeds limit")
+          }
+          queued += bytes.length
+          writes = writes.then(async () => {
+            await writer!.write(bytes)
+            queued -= bytes.length
+          })
+          writes.catch((err) => {
+            server.report(err)
+            close(err)
+          })
+        },
+        close,
       },
-      close,
-    }, opts)
+      opts,
+    )
     while (true) {
       const { value, done } = await reader.read()
       if (done) break
@@ -1195,9 +1215,11 @@ export function checkOrigin(
 ): void {
   const origin = req.headers.get("origin")
   if (
-    origin && origin !== new URL(req.url).origin &&
+    origin &&
+    origin !== new URL(req.url).origin &&
     !allowedOrigins.includes(origin)
-  ) throw new Error("WebSocket origin not allowed")
+  )
+    throw new Error("WebSocket origin not allowed")
 }
 
 /** prepareUpgrade checks WebSocket headers, origin, and authentication. */
@@ -1208,7 +1230,8 @@ export async function prepareUpgrade(
   if (
     req.method !== "GET" ||
     req.headers.get("upgrade")?.toLowerCase() !== "websocket"
-  ) return new Response(null, { status: 426 })
+  )
+    return new Response(null, { status: 426 })
   try {
     checkOrigin(req, opts.allowedOrigins)
   } catch {

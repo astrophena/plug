@@ -24,12 +24,14 @@ test("pipelines splice suppressed responses and preserve step-local failures", a
     assert.equal(peer.client.supportsPipelines(), true)
     const p = client.pipeline()
     const first = p.call("echo", { item }, { suppressResponse: true })
-    const next = p.callOps("get", [{
-      kind: "splice",
-      step: first.step,
-      path: [{ kind: "field", name: "id" }],
-      expect: "ItemID",
-    }])
+    const next = p.callOps("get", [
+      {
+        kind: "splice",
+        step: first.step,
+        path: [{ kind: "field", name: "id" }],
+        expect: "ItemID",
+      },
+    ])
     const failed = p.call("get", { id: 999 })
     const dependent = p.callOps("echo", [
       { kind: "splice", step: failed.step, path: [], expect: "Item" },
@@ -81,10 +83,14 @@ test("pipeline requires negotiated support and cancellation leaves connection us
       wait: (ctx) => {
         started.resolve()
         return new Promise((_resolve, reject) => {
-          ctx.signal.addEventListener("abort", () => {
-            canceled.resolve()
-            reject(ctx.signal.reason)
-          }, { once: true })
+          ctx.signal.addEventListener(
+            "abort",
+            () => {
+              canceled.resolve()
+              reject(ctx.signal.reason)
+            },
+            { once: true },
+          )
         })
       },
     },
@@ -121,29 +127,35 @@ test("pipeline requires negotiated support and cancellation leaves connection us
 test("pipeline rejection on pipeline ID delivers the server RemoteError", async () => {
   let hello = true
   const buf = new ByteBuffer(defaultLimits)
-  const conn = new RawConnection({
-    send(bytes) {
-      if (hello) {
-        hello = false
-        conn.push(Uint8Array.of(0))
-        return
-      }
-      const body = buf.frame(bytes)
-      if (!body) return
-      const frame = readFrame(body, defaultLimits)
-      assert.equal(frame.kind, 6)
-      conn.push(
-        frameBytes({
-          kind: 4,
-          id: frame.id,
-          code: ErrorCode.BadRequest,
-          payload: utf8.encode("rejected pipeline"),
-        }, defaultLimits),
-      )
-      conn.close()
+  const conn = new RawConnection(
+    {
+      send(bytes) {
+        if (hello) {
+          hello = false
+          conn.push(Uint8Array.of(0))
+          return
+        }
+        const body = buf.frame(bytes)
+        if (!body) return
+        const frame = readFrame(body, defaultLimits)
+        assert.equal(frame.kind, 6)
+        conn.push(
+          frameBytes(
+            {
+              kind: 4,
+              id: frame.id,
+              code: ErrorCode.BadRequest,
+              payload: utf8.encode("rejected pipeline"),
+            },
+            defaultLimits,
+          ),
+        )
+        conn.close()
+      },
+      close() {},
     },
-    close() {},
-  }, defaultLimits.maxQueuedBytes)
+    defaultLimits.maxQueuedBytes,
+  )
   const raw = await RawClient.connect(service, conn, { pipelines: true })
   try {
     const p = new Client(raw).pipeline()
@@ -161,9 +173,13 @@ test("pipeline rejection on pipeline ID delivers the server RemoteError", async 
 })
 
 test("pipeline retention limits fail the splice and preserve the source result", async () => {
-  const peer = await native({}, {
-    limits: { maxPipelineRetainedBytes: 1 },
-  }, { pipelines: true })
+  const peer = await native(
+    {},
+    {
+      limits: { maxPipelineRetainedBytes: 1 },
+    },
+    { pipelines: true },
+  )
   try {
     const p = new Client(peer.client).pipeline()
     const first = p.call("echo", { item })
@@ -244,10 +260,13 @@ test("pipeline paths extract values via codec metadata for sums, lists, and gene
     {
       kind: "splice",
       step: 0,
-      path: [{ kind: "field", name: "choice" }, {
-        kind: "field",
-        name: "label",
-      }],
+      path: [
+        { kind: "field", name: "choice" },
+        {
+          kind: "field",
+          name: "label",
+        },
+      ],
       expect: "string",
     },
     {
@@ -293,15 +312,17 @@ test("pipeline paths extract values via codec metadata for sums, lists, and gene
   const mapValue = { a: {}, b: { value: 42 } }
   const extract = (key: string) =>
     assemblePipelineRequest(
-      [{
-        kind: "splice",
-        step: 0,
-        path: [
-          { kind: "mapKey", key: c.encode(c.string, key) },
-          { kind: "field", name: "value" },
-        ],
-        expect: "i64",
-      }],
+      [
+        {
+          kind: "splice",
+          step: 0,
+          path: [
+            { kind: "mapKey", key: c.encode(c.string, key) },
+            { kind: "field", name: "value" },
+          ],
+          expect: "i64",
+        },
+      ],
       () => ({ codec: mapCodec, value: mapValue }),
       newtypes,
       defaultLimits,
@@ -313,12 +334,14 @@ test("pipeline paths extract values via codec metadata for sums, lists, and gene
   assert.throws(
     () =>
       assemblePipelineRequest(
-        [{
-          kind: "splice",
-          step: 0,
-          path: [],
-          expect: "map<string,Box<i64?>>",
-        }],
+        [
+          {
+            kind: "splice",
+            step: 0,
+            path: [],
+            expect: "map<string,Box<i64?>>",
+          },
+        ],
         () => ({ codec: mapCodec, value: mapValue }),
         newtypes,
         defaultLimits,
@@ -344,12 +367,15 @@ test("pipelines resolve snake_case methods via Method.operation", async () => {
       called = true
     },
   })
-  const conn = new RawConnection({
-    send: (bytes) => {
-      void session.feed(bytes)
+  const conn = new RawConnection(
+    {
+      send: (bytes) => {
+        void session.feed(bytes)
+      },
+      close: (err) => session.close(err),
     },
-    close: (err) => session.close(err),
-  }, server.limits.maxQueuedBytes)
+    server.limits.maxQueuedBytes,
+  )
   const session = server.session({
     send: (bytes) => conn.push(bytes),
     close: (err) => conn.close(err),
@@ -370,4 +396,3 @@ test("pipelines resolve snake_case methods via Method.operation", async () => {
     await server.shutdown()
   }
 })
-

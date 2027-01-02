@@ -16,7 +16,7 @@ import {
 import { concat, hex, utf8, Writer } from "../src/binary.ts"
 import { callHello, frameBytes } from "../src/protocol.ts"
 import { RawConnection } from "../src/raw.ts"
-import { Client as TypedClient, NotFound, service } from "./fixture/service.ts"
+import { NotFound, service, Client as TypedClient } from "./fixture/service.ts"
 import { item, makeServer, native } from "./helpers.ts"
 
 test("fragmented native handshakes, concurrent calls, and declared failures", async () => {
@@ -49,7 +49,7 @@ test("fragmented native handshakes, concurrent calls, and declared failures", as
     assert.equal(await slow, "done")
     // Raw calls require a fresh connection.
     await assert.rejects(() =>
-      h.client.call(service.methods.find((m) => m.raw)!)
+      h.client.call(service.methods.find((m) => m.raw)!),
     )
   } finally {
     release.resolve("")
@@ -127,12 +127,15 @@ test("negotiated compression round-trips compressible payloads", async () => {
 test("fragmented descriptions drain before EOF and strict matching rejects additive generations", async () => {
   const server = makeServer()
   const connect = () => {
-    const conn = new RawConnection({
-      send: (bytes) => {
-        session.feed(bytes).catch((e) => session.close(e))
+    const conn = new RawConnection(
+      {
+        send: (bytes) => {
+          session.feed(bytes).catch((e) => session.close(e))
+        },
+        close: (err) => session.close(err),
       },
-      close: (err) => session.close(err),
-    }, server.limits.maxQueuedBytes)
+      server.limits.maxQueuedBytes,
+    )
     const session = server.session({
       send: (bytes) => {
         for (const byte of bytes) conn.push(Uint8Array.of(byte))
@@ -147,12 +150,10 @@ test("fragmented descriptions drain before EOF and strict matching rejects addit
     const loose = await Client.connect(future, connect())
     await loose.call(future.methods.find((m) => m.void)!)
     await loose.close()
-    for (
-      const [remote, strictSchema] of [
-        [future, true],
-        [{ ...service, family: "0".repeat(64) }, false],
-      ] as const
-    ) {
+    for (const [remote, strictSchema] of [
+      [future, true],
+      [{ ...service, family: "0".repeat(64) }, false],
+    ] as const) {
       await assert.rejects(
         () => Client.connect(remote, connect(), { strictSchema }),
         (err: unknown) =>
@@ -187,18 +188,21 @@ test("unknown application constructors remain forwardable without closing the cl
 test("raw takeover preserves bytes coalesced with the acceptance frame", async () => {
   const method = service.methods.find((m) => m.raw)!
   let hello = true
-  const conn = new RawConnection({
-    send() {
-      if (hello) {
-        hello = false
-        conn.push(Uint8Array.of(0))
-      } else conn.push(Uint8Array.of(2, 2, 1, 7, 8, 9))
+  const conn = new RawConnection(
+    {
+      send() {
+        if (hello) {
+          hello = false
+          conn.push(Uint8Array.of(0))
+        } else conn.push(Uint8Array.of(2, 2, 1, 7, 8, 9))
+      },
+      close() {},
     },
-    close() {},
-  }, 1024)
+    1024,
+  )
   const client = await Client.connect(service, conn)
   try {
-    const raw = await client.call(method) as RawConnection
+    const raw = (await client.call(method)) as RawConnection
     const reader = raw.readable.getReader()
     assert.deepEqual((await reader.read()).value, Uint8Array.of(7, 8, 9))
     reader.releaseLock()
@@ -213,12 +217,10 @@ test("invalid setup options, truncation, and abort release owned transports", as
     { signal: AbortSignal.abort() },
   ]
   for (const opts of cases) {
-    for (
-      const op of [
-        (conn: Connection) => Client.connect(service, conn, opts),
-        (conn: Connection) => inspect(conn, opts),
-      ]
-    ) {
+    for (const op of [
+      (conn: Connection) => Client.connect(service, conn, opts),
+      (conn: Connection) => inspect(conn, opts),
+    ]) {
       let closed = false
       const conn: Connection = {
         readable: new ReadableStream(),
@@ -272,7 +274,8 @@ test("invalid setup options, truncation, and abort release owned transports", as
   const inspecting = inspect(stalled, { signal: abort.signal })
   const rejected = assert.rejects(
     () => inspecting,
-    (err: unknown) => err instanceof DOMException && /aborted/i.test(err.message),
+    (err: unknown) =>
+      err instanceof DOMException && /aborted/i.test(err.message),
   )
   await written.promise
   abort.abort()

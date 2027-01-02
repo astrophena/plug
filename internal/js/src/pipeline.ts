@@ -17,12 +17,12 @@ export type PathSegment =
 export type PipelineOp =
   | { kind: "literal"; bytes: Uint8Array }
   | {
-    kind: "splice"
-    step: number
-    path: readonly PathSegment[]
-    /** expect is the canonical destination schema type, such as list<User> or string?. */
-    expect: string
-  }
+      kind: "splice"
+      step: number
+      path: readonly PathSegment[]
+      /** expect is the canonical destination schema type, such as list<User> or string?. */
+      expect: string
+    }
   | { kind: "beginLength" }
   | { kind: "endLength" }
 
@@ -86,7 +86,7 @@ function encodeOps(ops: readonly PipelineOp[], index: number, w: Writer): void {
         for (const segment of op.path) {
           switch (segment.kind) {
             case "field":
-              if (!segment.name || !segment.name.isWellFormed()) {
+              if (segment.name.length === 0 || !segment.name.isWellFormed()) {
                 throw new Error("invalid pipeline field name")
               }
               w.byte(1)
@@ -94,9 +94,11 @@ function encodeOps(ops: readonly PipelineOp[], index: number, w: Writer): void {
               break
             case "index":
               if (
-                !Number.isInteger(segment.index) || segment.index < 0 ||
+                !Number.isInteger(segment.index) ||
+                segment.index < 0 ||
                 segment.index > 0xffff_ffff
-              ) throw new RangeError("invalid pipeline list index")
+              )
+                throw new RangeError("invalid pipeline list index")
               w.byte(2)
               w.uint(segment.index)
               break
@@ -257,7 +259,7 @@ export function assemblePipelineRequest(
           }
           const meta = codec.meta
           if (segment.kind === "field") {
-            let fields
+            let fields: readonly { name: string; codec: Codec }[] | undefined
             if (meta?.kind === "record") {
               fields = meta.fields
             } else if (meta?.kind === "sum") {
@@ -399,7 +401,8 @@ function parseType(source: string, maxNodes = 256): TypeExpr {
     if (
       (arity && args.length !== arity) ||
       (primitives.has(name) && args.length)
-    ) throw new Error("invalid pipeline type argument count")
+    )
+      throw new Error("invalid pipeline type argument count")
     const optional = source[offset] === "?"
     if (optional) offset++
     return { name, args, optional }
@@ -424,12 +427,15 @@ function compatible(
   b: TypeExpr,
 ): boolean {
   if (a.name === b.name) {
-    return a.args.length === b.args.length &&
+    return (
+      a.args.length === b.args.length &&
       a.args.every((arg, i) => {
         const expect = b.args[i]!
-        return arg.optional === expect.optional &&
-          compatible(newtypes, arg, expect)
+        return (
+          arg.optional === expect.optional && compatible(newtypes, arg, expect)
+        )
       })
+    )
   }
   const named = primitives.has(a.name) ? b : a
   const primitive = named === a ? b : a

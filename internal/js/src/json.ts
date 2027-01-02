@@ -14,6 +14,7 @@ export function parseJSON(
   maxItems: number = defaultLimits.maxListElements,
 ): unknown {
   let offset = 0
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: JSON forbids unescaped U+0000..U+001F
   const special = /["\\\x00-\x1f]/g
   const number = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y
   const space = () => {
@@ -110,9 +111,9 @@ export function parseJSON(
 export function stringifyJSON(value: unknown): string {
   if (typeof value === "bigint") return value.toString()
   if (Array.isArray(value)) {
-    return `[${
-      Array.from(value, (item) => stringifyJSON(item ?? null)).join(",")
-    }]`
+    return `[${Array.from(value, (item) => stringifyJSON(item ?? null)).join(
+      ",",
+    )}]`
   }
   if (value !== null && typeof value === "object") {
     const fields: string[] = []
@@ -130,7 +131,9 @@ export function stringifyJSON(value: unknown): string {
 
 export function objectValue(value: unknown): Record<string, unknown> {
   if (
-    !value || typeof value !== "object" || Array.isArray(value) ||
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
     value instanceof JSONNumber
   ) {
     throw new TypeError("expected an object")

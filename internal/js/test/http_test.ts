@@ -56,33 +56,34 @@ test("HTTP bodies decode UTF-8 across chunks and cancel oversized streams", asyn
     const lambda = wire.indexOf(0xce)
     const bom = wire.indexOf(0xef)
     for (const split of [emoji + 2, lambda + 1, bom + 1]) {
-      const res = await handler(req([
-        wire.subarray(0, split),
-        wire.subarray(split),
-      ]))
+      const res = await handler(
+        req([wire.subarray(0, split), wire.subarray(split)]),
+      )
       assert.equal(res.status, 200)
       assert.deepEqual(await res.json(), value)
     }
-    for (
-      const chunks of [
-        [wire, Uint8Array.of(0xf0, 0x9f)],
-        [wire, Uint8Array.of(255)],
-        [Uint8Array.of(0xef), Uint8Array.of(0xbb, 0xbf), wire],
-      ]
-    ) assert.equal((await handler(req(chunks))).status, 400)
+    for (const chunks of [
+      [wire, Uint8Array.of(0xf0, 0x9f)],
+      [wire, Uint8Array.of(255)],
+      [Uint8Array.of(0xef), Uint8Array.of(0xbb, 0xbf), wire],
+    ])
+      assert.equal((await handler(req(chunks))).status, 400)
 
     const limited = createHTTPHandler(server, { maxBodyBytes: 6 })
     let reads = 0
     let canceled = false
-    const body = new ReadableStream<Uint8Array>({
-      pull(ctrl) {
-        reads++
-        ctrl.enqueue(Uint8Array.of(1, 2, 3, 4))
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(ctrl) {
+          reads++
+          ctrl.enqueue(Uint8Array.of(1, 2, 3, 4))
+        },
+        cancel() {
+          canceled = true
+        },
       },
-      cancel() {
-        canceled = true
-      },
-    }, { highWaterMark: 0 })
+      { highWaterMark: 0 },
+    )
     const res = await limited(
       new Request("https://example.test/echo", {
         method: "POST",
@@ -150,33 +151,31 @@ test("HTTP rejects invalid JSON, unknown input, duplicate scalars, and integer o
     authenticate: () => ({ subject: "test" }),
   })
   try {
-    for (
-      const body of [
-        '{"item":null}',
-        '{"item":{},"item":{}}',
-        '{"item":{"id":9223372036854775808,"data":"","labels":[],"choice":{"type":"right"}}}',
-        JSON.stringify({ item: { ...item, extra: true } }),
-        JSON.stringify({ item: { ...item, choice: { type: "future" } } }),
-        JSON.stringify({ item: { ...item, data: "invalid" } }),
-        "null",
-        "[]",
-      ]
-    ) {
+    for (const body of [
+      '{"item":null}',
+      '{"item":{},"item":{}}',
+      '{"item":{"id":9223372036854775808,"data":"","labels":[],"choice":{"type":"right"}}}',
+      JSON.stringify({ item: { ...item, extra: true } }),
+      JSON.stringify({ item: { ...item, choice: { type: "future" } } }),
+      JSON.stringify({ item: { ...item, data: "invalid" } }),
+      "null",
+      "[]",
+    ]) {
       assert.equal(
-        (await handler(
-          new Request("https://example.test/echo", { method: "POST", body }),
-        )).status,
+        (
+          await handler(
+            new Request("https://example.test/echo", { method: "POST", body }),
+          )
+        ).status,
         400,
         body,
       )
     }
-    for (
-      const path of [
-        "/items/42?extra=1",
-        "/maybe?present=true&present=false",
-        "/items/9223372036854775808",
-      ]
-    ) {
+    for (const path of [
+      "/items/42?extra=1",
+      "/maybe?present=true&present=false",
+      "/items/9223372036854775808",
+    ]) {
       assert.equal(
         (await handler(new Request("https://example.test" + path))).status,
         400,
@@ -196,9 +195,12 @@ test("path and query override body; routes preserve escaping and reject conflict
   const echo = service.methods.find((m) => m.name === "interop.echo")!
   const files = service.methods.find((m) => m.name === "interop.files")!
   const method = { ...files, http: [{ verb: "POST", path: "/paths/{path}" }] }
-  const server = new Server({ ...service, methods: [method] }, {
-    [method.name]: (_ctx, req) => (req as { path: string }).path,
-  })
+  const server = new Server(
+    { ...service, methods: [method] },
+    {
+      [method.name]: (_ctx, req) => (req as { path: string }).path,
+    },
+  )
   const handler = createHTTPHandler(server)
   try {
     const res = await handler(
@@ -212,16 +214,19 @@ test("path and query override body; routes preserve escaping and reject conflict
       (await handler(new Request("https://example.test/paths/a"))).status,
       405,
     )
-    const invalid = new Server({
-      ...service,
-      methods: [
-        { ...echo, http: [{ verb: "POST", path: "/paths/{item}" }] },
-        method,
-      ],
-    }, {
-      [echo.name]: () => item,
-      [method.name]: () => "",
-    })
+    const invalid = new Server(
+      {
+        ...service,
+        methods: [
+          { ...echo, http: [{ verb: "POST", path: "/paths/{item}" }] },
+          method,
+        ],
+      },
+      {
+        [echo.name]: () => item,
+        [method.name]: () => "",
+      },
+    )
     assert.throws(() => createHTTPHandler(invalid))
     await invalid.shutdown()
   } finally {
@@ -230,15 +235,18 @@ test("path and query override body; routes preserve escaping and reject conflict
 })
 
 test("HTTP authentication and authorization precede handlers and sanitize failures", async () => {
-  const server = makeServer({
-    echo() {
-      throw new Error("secret")
+  const server = makeServer(
+    {
+      echo() {
+        throw new Error("secret")
+      },
     },
-  }, {
-    authorize() {
-      throw new Error("secret permission")
+    {
+      authorize() {
+        throw new Error("secret permission")
+      },
     },
-  })
+  )
   try {
     const anonymous = createHTTPHandler(server)
     assert.equal(
