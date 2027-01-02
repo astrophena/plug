@@ -12,16 +12,20 @@ import { connection } from "@astrophena/plug/node"
 import { zstd } from "@astrophena/plug/runtime"
 import { serveConnection } from "@astrophena/plug/server"
 import {
-  Client as TypedClient,
   HTTPClient,
   NotFound,
   service,
+  Client as TypedClient,
 } from "./fixture/service.ts"
 import { item, makeServer, startHTTPServer } from "./helpers.ts"
 
 const execFileAsync = promisify(execFile)
 
-async function run(command: string, args: string[], cwd: string): Promise<string> {
+async function run(
+  command: string,
+  args: string[],
+  cwd: string,
+): Promise<string> {
   const { stdout } = await execFileAsync(command, args, {
     cwd,
     maxBuffer: 16 * 1024 * 1024,
@@ -89,13 +93,11 @@ test("JS runtime and Go Plug interoperate in both directions", async () => {
       pipelines: true,
     })
     try {
-      for (
-        const note of [
-          undefined,
-          "compressible".repeat(1000),
-          "large".repeat(450000),
-        ]
-      ) {
+      for (const note of [
+        undefined,
+        "compressible".repeat(1000),
+        "large".repeat(450000),
+      ]) {
         const value = note === undefined ? item : { ...item, note }
         assert.deepEqual(await client.echo({ item: value }), value)
       }
@@ -105,33 +107,47 @@ test("JS runtime and Go Plug interoperate in both directions", async () => {
 
       const pipelineItem = { ...item, note: "compressible".repeat(1000) }
       const pipeline = client.pipeline()
-      const first = pipeline.call("echo", { item: pipelineItem }, {
-        suppressResponse: true,
-      })
-      const echoed = pipeline.callOps("echo", [{
-        kind: "splice",
-        step: first.step,
-        path: [],
-        expect: "Item",
-      }])
-      const label = pipeline.callOps("wait", [{
-        kind: "splice",
-        step: echoed.step,
-        path: [{ kind: "field", name: "choice" }, {
-          kind: "field",
-          name: "label",
-        }],
-        expect: "string",
-      }])
+      const first = pipeline.call(
+        "echo",
+        { item: pipelineItem },
+        {
+          suppressResponse: true,
+        },
+      )
+      const echoed = pipeline.callOps("echo", [
+        {
+          kind: "splice",
+          step: first.step,
+          path: [],
+          expect: "Item",
+        },
+      ])
+      const label = pipeline.callOps("wait", [
+        {
+          kind: "splice",
+          step: echoed.step,
+          path: [
+            { kind: "field", name: "choice" },
+            {
+              kind: "field",
+              name: "label",
+            },
+          ],
+          expect: "string",
+        },
+      ])
       await pipeline.run()
       assert.equal(first.value(), undefined)
       assert.deepEqual(echoed.value(), pipelineItem)
       assert.equal(label.value(), "λ")
 
       const cancel = new AbortController()
-      const waiting = client.wait({ token: "cancel" }, {
-        signal: cancel.signal,
-      })
+      const waiting = client.wait(
+        { token: "cancel" },
+        {
+          signal: cancel.signal,
+        },
+      )
       const rejection = assert.rejects(() => waiting, DOMException)
       await client.ping()
       cancel.abort()

@@ -28,7 +28,7 @@ export function socketSink(socket: Socket, limits: Readonly<Limits>): ByteSink {
       // WebSocket.send snapshots the bytes; custom sinks may retain the view.
       socket.send(
         native && bytes.buffer instanceof ArrayBuffer
-          ? bytes as Uint8Array<ArrayBuffer>
+          ? (bytes as Uint8Array<ArrayBuffer>)
           : new Uint8Array(bytes),
       )
     },
@@ -67,13 +67,14 @@ export function attachSocket(
 
   const message = (event: { data?: unknown }) => {
     const data = event.data
-    const size = data instanceof ArrayBuffer
-      ? data.byteLength
-      : ArrayBuffer.isView(data)
-      ? data.byteLength
-      : data instanceof Blob
-      ? data.size
-      : 0
+    const size =
+      data instanceof ArrayBuffer
+        ? data.byteLength
+        : ArrayBuffer.isView(data)
+          ? data.byteLength
+          : data instanceof Blob
+            ? data.size
+            : 0
     if (queued + size > limits.maxQueuedBytes) {
       handlers.onError(new RangeError("queued bytes exceed limit"))
       return
@@ -98,22 +99,28 @@ export function attachSocket(
     pending++
     queued += size
     // Preserve arrival order while Blob messages convert asynchronously.
-    input = input.then(async () => {
-      try {
-        if (stopped) return
-        let bytes: Uint8Array
-        if (data instanceof ArrayBuffer) bytes = new Uint8Array(data)
-        else if (ArrayBuffer.isView(data)) {
-          bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-        } else if (data instanceof Blob) {
-          bytes = new Uint8Array(await data.arrayBuffer())
-        } else throw new Error("Plug requires binary WebSocket messages")
-        handlers.onBytes(bytes)
-      } finally {
-        queued -= size
-        pending--
-      }
-    }).catch(handlers.onError)
+    input = input
+      .then(async () => {
+        try {
+          if (stopped) return
+          let bytes: Uint8Array
+          if (data instanceof ArrayBuffer) bytes = new Uint8Array(data)
+          else if (ArrayBuffer.isView(data)) {
+            bytes = new Uint8Array(
+              data.buffer,
+              data.byteOffset,
+              data.byteLength,
+            )
+          } else if (data instanceof Blob) {
+            bytes = new Uint8Array(await data.arrayBuffer())
+          } else throw new Error("Plug requires binary WebSocket messages")
+          handlers.onBytes(bytes)
+        } finally {
+          queued -= size
+          pending--
+        }
+      })
+      .catch(handlers.onError)
   }
   const close = () => {
     if (pending === 0) {
@@ -149,13 +156,16 @@ export function webSocketConnection(
 ): Connection {
   const limits = normalizeLimits(opts)
   const sink = socketSink(socket, limits)
-  const conn = new RawConnection({
-    send: sink.send,
-    close(err) {
-      attachment.detach()
-      sink.close(err)
+  const conn = new RawConnection(
+    {
+      send: sink.send,
+      close(err) {
+        attachment.detach()
+        sink.close(err)
+      },
     },
-  }, limits.maxQueuedBytes)
+    limits.maxQueuedBytes,
+  )
   const attachment = attachSocket(socket, limits, {
     onBytes: (bytes) => conn.push(bytes),
     onClose: () => conn.close(),

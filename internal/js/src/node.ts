@@ -1,5 +1,5 @@
-import { Duplex } from "node:stream"
 import type { Socket } from "node:net"
+import { Duplex } from "node:stream"
 import type { Connection } from "./raw.ts"
 
 /** connection takes ownership of a Node.js TCP or Unix socket. */

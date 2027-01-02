@@ -12,16 +12,16 @@ import { objectValue, parseJSON, readBody, stringifyJSON } from "./json.ts"
 import { encodePipeline, type PipelineOp } from "./pipeline.ts"
 import {
   ByteBuffer,
-  callHello,
   type Compression,
+  callHello,
   type ErrorCode,
   type Frame,
   frameBytes,
   type HTTPBinding,
   type Method,
   plugMagic,
-  readFrame,
   RemoteError,
+  readFrame,
   type Service,
   UnknownApplicationError,
 } from "./protocol.ts"
@@ -159,9 +159,7 @@ interface PipelineMethod {
 
 type PipelineMethods = Record<string, PipelineMethod>
 
-type Outcome<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: unknown }
+type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown }
 
 interface Step {
   method: Method
@@ -199,7 +197,8 @@ export interface Pipeline<Methods extends PipelineMethods = PipelineMethods> {
 }
 
 class CallPipeline<Methods extends PipelineMethods>
-  implements Pipeline<Methods> {
+  implements Pipeline<Methods>
+{
   private service: Service
   private limits: Readonly<ResolvedLimits>
   private execute: (steps: readonly Step[], opts: CallOptions) => Promise<void>
@@ -240,9 +239,12 @@ class CallPipeline<Methods extends PipelineMethods>
       throw new RangeError("pipeline step limit exceeded")
     }
     const qualified = `${this.service.package}.${operation}`
-    const method = this.service.methods.find((m) =>
-      m.operation === operation || m.name === qualified ||
-      m.name === operation || m.name.slice(m.name.indexOf(".") + 1) === operation
+    const method = this.service.methods.find(
+      (m) =>
+        m.operation === operation ||
+        m.name === qualified ||
+        m.name === operation ||
+        m.name.slice(m.name.indexOf(".") + 1) === operation,
     )
     if (!method || method.raw) {
       throw new Error(`invalid pipeline method ${operation}`)
@@ -266,7 +268,7 @@ class CallPipeline<Methods extends PipelineMethods>
         const outcome = step.outcome
         if (!outcome) throw new Error("pipeline step has not completed")
         if (!outcome.ok) throw outcome.error
-        return step.suppressResponse ? undefined : outcome.value as T
+        return step.suppressResponse ? undefined : (outcome.value as T)
       },
     }
   }
@@ -384,13 +386,11 @@ export class Client {
   }
 
   /** pipeline starts a batch of calls on this connection. */
-  pipeline<Methods extends PipelineMethods = PipelineMethods>(): Pipeline<
-    Methods
-  > {
-    return new CallPipeline<Methods>(
-      this.service,
-      this.limits,
-      (steps, opts) => this.runPipeline(steps, opts),
+  pipeline<
+    Methods extends PipelineMethods = PipelineMethods,
+  >(): Pipeline<Methods> {
+    return new CallPipeline<Methods>(this.service, this.limits, (steps, opts) =>
+      this.runPipeline(steps, opts),
     )
   }
 
@@ -585,9 +585,7 @@ export class Client {
           const bytes = this.buf.frame(input)
           if (!bytes) break
           input = undefined
-          this.response(
-            readFrame(bytes, this.limits, this.options.compression),
-          )
+          this.response(readFrame(bytes, this.limits, this.options.compression))
         }
       }
     } catch (err) {
@@ -636,10 +634,13 @@ export class Client {
     } else if (pending.method.raw) {
       if (frame.payload.length) throw new Error("raw acceptance must be empty")
       this.phase = "raw"
-      this.raw = new RawConnection({
-        send: (v) => this.send(v),
-        close: (err) => this.fail(err ?? new Error("raw connection closed")),
-      }, this.limits.maxQueuedBytes)
+      this.raw = new RawConnection(
+        {
+          send: (v) => this.send(v),
+          close: (err) => this.fail(err ?? new Error("raw connection closed")),
+        },
+        this.limits.maxQueuedBytes,
+      )
       this.raw.push(this.buf.take(this.buf.length))
       value = this.raw
     } else value = decode(pending.method.response, frame.payload, this.limits)
@@ -708,7 +709,7 @@ export async function openRaw(
   if (!method.raw) return closeOnError(conn, new Error("method is not raw"))
   const client = await Client.connect(service, conn, opts)
   try {
-    return await client.call(method, req, opts) as Connection
+    return (await client.call(method, req, opts)) as Connection
   } catch (err) {
     return closeOnError(client, err)
   }
@@ -797,8 +798,8 @@ export class HTTPTransport {
     this.baseURL = baseURL.replace(/\/+$/, "")
     this.limits = normalizeLimits(options.limits)
     for (const method of service.methods) {
-      const binding = [...method.http].sort((a, b) =>
-        a.verb.localeCompare(b.verb) || a.path.localeCompare(b.path)
+      const binding = [...method.http].sort(
+        (a, b) => a.verb.localeCompare(b.verb) || a.path.localeCompare(b.path),
       )[0]
       this.bindings.set(method, binding)
     }
@@ -816,25 +817,34 @@ export class HTTPTransport {
     if (!binding) throw new Error("method has no HTTP binding")
 
     const params = {
-      ...method.request.json(req, this.limits, 0) as Record<string, unknown>,
+      ...(method.request.json(req, this.limits, 0) as Record<string, unknown>),
     }
-    const path = "/" + binding.path.slice(1).split("/").map((segment) => {
-      if (segment === "{$}") return ""
-      if (segment.startsWith("{") && segment.endsWith("}")) {
-        const name = segment.slice(1, -1)
-        const rest = name.endsWith("...")
-        const key = rest ? name.slice(0, -3) : name
-        const value = params[key]
-        delete params[key]
-        if (value == null && !rest) {
-          throw new Error(`missing path parameter ${key}`)
-        }
-        return rest
-          ? String(value ?? "").split("/").map(encodeURIComponent).join("/")
-          : encodeURIComponent(String(value))
-      }
-      return segment
-    }).join("/")
+    const path =
+      "/" +
+      binding.path
+        .slice(1)
+        .split("/")
+        .map((segment) => {
+          if (segment === "{$}") return ""
+          if (segment.startsWith("{") && segment.endsWith("}")) {
+            const name = segment.slice(1, -1)
+            const rest = name.endsWith("...")
+            const key = rest ? name.slice(0, -3) : name
+            const value = params[key]
+            delete params[key]
+            if (value == null && !rest) {
+              throw new Error(`missing path parameter ${key}`)
+            }
+            return rest
+              ? String(value ?? "")
+                  .split("/")
+                  .map(encodeURIComponent)
+                  .join("/")
+              : encodeURIComponent(String(value))
+          }
+          return segment
+        })
+        .join("/")
 
     const url = new URL(this.baseURL + path)
     const headers = new Headers(
@@ -842,7 +852,8 @@ export class HTTPTransport {
         ? await this.options.headers()
         : this.options.headers,
     )
-    const serverFetch = "WebSocketPair" in globalThis ||
+    const serverFetch =
+      "WebSocketPair" in globalThis ||
       ("process" in globalThis && !("window" in globalThis))
     if (serverFetch && !this.options.fetch && !headers.has("user-agent")) {
       headers.set("user-agent", "Plug")
@@ -880,9 +891,8 @@ export class HTTPTransport {
         // Non-Plug HTTP failures may have a plain text or HTML body.
       }
       const code = typeof envelope.code === "string" ? envelope.code : ""
-      const message = typeof envelope.message === "string"
-        ? envelope.message
-        : res.statusText
+      const message =
+        typeof envelope.message === "string" ? envelope.message : res.statusText
       const spec = method.errors.find((e) => e.name === code)
       if (spec) {
         throw spec.create(

@@ -15,29 +15,30 @@ export {
   type CodecMeta,
   decode,
   encode,
-  f64,
   type Field,
+  f64,
   fields,
+  type Integer64,
   i32,
   i64,
-  type Integer64,
   list,
-  map,
   type MapValue,
+  map,
   newtype,
   optional,
   record,
+  type SumConstructor,
   string,
   sum,
-  type SumConstructor,
-  time,
   type Timestamp,
+  time,
+  UnknownSum,
   u32,
   u64,
   unbase64,
-  UnknownSum,
   voidCodec,
 } from "./codec.ts"
+export type { PathSegment, PipelineOp } from "./pipeline.ts"
 export {
   ApplicationError,
   type Compression,
@@ -51,5 +52,4 @@ export {
   UnknownApplicationError,
 } from "./protocol.ts"
 export { type ByteSink, type Connection, RawStream } from "./raw.ts"
-export type { PathSegment, PipelineOp } from "./pipeline.ts"
 export { zstd } from "./zstd.ts"

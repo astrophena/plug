@@ -12,8 +12,8 @@ const vectors = JSON.parse(
 
 test("Go-produced reference records and scalar codecs match byte for byte", () => {
   for (const name of ["item", "numbers"]) {
-    const method = service.methods.find((m) =>
-      m.name === `interop.${name === "item" ? "echo" : "numbers"}`
+    const method = service.methods.find(
+      (m) => m.name === `interop.${name === "item" ? "echo" : "numbers"}`,
     )!
     const bytes = fromHex(vectors[name + "_wire"])
     assert.deepEqual(c.decode(method.response, bytes), vectors[name])
@@ -22,46 +22,41 @@ test("Go-produced reference records and scalar codecs match byte for byte", () =
 })
 
 test("base64 preserves Go rules and chunked values", () => {
-  for (
-    const [source, bytes, canonical] of [
-      ["", [], ""],
-      ["Zg==", [102], "Zg=="],
-      ["Zm8=", [102, 111], "Zm8="],
-      ["Zm9v", [102, 111, 111], "Zm9v"],
-      ["\rZ\ng=\r=\n", [102], "Zg=="],
-      ["Zh==", [102], "Zg=="],
-    ] as const
-  ) {
+  for (const [source, bytes, canonical] of [
+    ["", [], ""],
+    ["Zg==", [102], "Zg=="],
+    ["Zm8=", [102, 111], "Zm8="],
+    ["Zm9v", [102, 111, 111], "Zm9v"],
+    ["\rZ\ng=\r=\n", [102], "Zg=="],
+    ["Zh==", [102], "Zg=="],
+  ] as const) {
     assert.deepEqual(c.unbase64(source), Uint8Array.from(bytes))
     assert.equal(c.base64(c.unbase64(source)), canonical)
   }
-  for (
-    const source of [
-      "A",
-      "Zg",
-      "Zg=",
-      "Zg===",
-      "Z=g=",
-      "Zg==AAAA",
-      "Zg== ",
-      "Zg==\t",
-      "====",
-      "A===",
-      "éAAA",
-      "Zm_v",
-      "Zm-v",
-    ]
-  ) {
+  for (const source of [
+    "A",
+    "Zg",
+    "Zg=",
+    "Zg===",
+    "Z=g=",
+    "Zg==AAAA",
+    "Zg== ",
+    "Zg==\t",
+    "Zg==    ",
+    "Z g = = ",
+    "====",
+    "A===",
+    "éAAA",
+    "Zm_v",
+    "Zm-v",
+  ]) {
     assert.throws(() => c.unbase64(source), {
       name: "TypeError",
       message: /invalid base64/,
     })
   }
   for (const size of [0, 1, 2, 3, 12288, 16385]) {
-    const backing = Uint8Array.from(
-      { length: size + 2 },
-      (_, i) => i * 73 + 19,
-    )
+    const backing = Uint8Array.from({ length: size + 2 }, (_, i) => i * 73 + 19)
     const value = backing.subarray(1, size + 1)
     const expected = btoa(
       Array.from(value, (b) => String.fromCharCode(b)).join(""),
@@ -99,31 +94,29 @@ test("primitive boundaries and malformed payloads", () => {
   for (const [name, [codec, value]] of cases) {
     assert.deepEqual(c.decode(codec, c.encode(codec, value)), value, name)
   }
-  for (
-    const [codec, value] of [
-      [c.i32, 2147483648],
-      [c.u32, -1],
-      [c.i64, 9007199254740992],
-      [c.i64, 1n << 63n],
-      [c.u64, -1n],
-      [c.u64, 1n << 64n],
-      [c.bool, 2],
-      [c.string, "\ud800"],
-      [c.bytes, "a"],
-    ] as const
-  ) assert.throws(() => c.encode<unknown>(codec, value))
-  for (
-    const [codec, bytes] of [
-      [c.bool, [2]],
-      [c.string, [1, 255]],
-      [c.u64, Array(10).fill(255)],
-      [c.u64, [128]],
-      [c.i32, [128, 128, 128, 128, 16]],
-      [c.u32, [128, 128, 128, 128, 16]],
-      [c.string, [3, 65]],
-      [c.voidCodec, [0]],
-    ] as const
-  ) assert.throws(() => c.decode<unknown>(codec, Uint8Array.from(bytes)))
+  for (const [codec, value] of [
+    [c.i32, 2147483648],
+    [c.u32, -1],
+    [c.i64, 9007199254740992],
+    [c.i64, 1n << 63n],
+    [c.u64, -1n],
+    [c.u64, 1n << 64n],
+    [c.bool, 2],
+    [c.string, "\ud800"],
+    [c.bytes, "a"],
+  ] as const)
+    assert.throws(() => c.encode<unknown>(codec, value))
+  for (const [codec, bytes] of [
+    [c.bool, [2]],
+    [c.string, [1, 255]],
+    [c.u64, Array(10).fill(255)],
+    [c.u64, [128]],
+    [c.i32, [128, 128, 128, 128, 16]],
+    [c.u32, [128, 128, 128, 128, 16]],
+    [c.string, [3, 65]],
+    [c.voidCodec, [0]],
+  ] as const)
+    assert.throws(() => c.decode<unknown>(codec, Uint8Array.from(bytes)))
   const overlong = Uint8Array.of(129, 128, 128, 128, 128, 128, 128, 128, 128, 0)
   assert.equal(c.decode(c.u32, overlong), 1)
 })
@@ -131,49 +124,46 @@ test("primitive boundaries and malformed payloads", () => {
 test("JSON tokens reject duplicates, collection limits, and precision loss", () => {
   assert.throws(() => parseJSON("[1,2,3]", 64, 2))
   assert.throws(() => parseJSON('{"a":1,"b":2,"c":3}', 64, 2))
-  for (
-    const value of [
-      '{"a":1,"a":2}',
-      '{"a":1,"\\u0061":2}',
-      '{"a":{"x":1,"x":2}}',
-      "[1,]",
-      '"line\nbreak"',
-      '"\ud800"',
-      '{"a":1} false',
-      "01",
-    ]
-  ) assert.throws(() => parseJSON(value))
+  for (const value of [
+    '{"a":1,"a":2}',
+    '{"a":1,"\\u0061":2}',
+    '{"a":{"x":1,"x":2}}',
+    "[1,]",
+    '"line\nbreak"',
+    '"\ud800"',
+    '{"a":1} false',
+    "01",
+  ])
+    assert.throws(() => parseJSON(value))
   const escaped = 'a"b\\c\td'
   assert.equal(parseJSON(JSON.stringify(escaped)), escaped)
-  for (
-    const value of [
-      "9007199254740991.1",
-      "1e1000",
-      "1.5",
-      "18446744073709551616",
-    ]
-  ) assert.throws(() => c.u64.json(parseJSON(value), c.normalizeLimits(), 0))
-  for (
-    const [value, expected] of [
-      ["1e3", 1000],
-      ["1.00", 1],
-      ["9007199254740991", Number.MAX_SAFE_INTEGER],
-      ["18446744073709551615", 18446744073709551615n],
-      ["900719925474099.3e1", 9007199254740993n],
-      ["0e99999", 0],
-    ] as const
-  ) assert.equal(c.u64.json(parseJSON(value), c.normalizeLimits(), 0), expected)
+  for (const value of [
+    "9007199254740991.1",
+    "1e1000",
+    "1.5",
+    "18446744073709551616",
+  ])
+    assert.throws(() => c.u64.json(parseJSON(value), c.normalizeLimits(), 0))
+  for (const [value, expected] of [
+    ["1e3", 1000],
+    ["1.00", 1],
+    ["9007199254740991", Number.MAX_SAFE_INTEGER],
+    ["18446744073709551615", 18446744073709551615n],
+    ["900719925474099.3e1", 9007199254740993n],
+    ["0e99999", 0],
+  ] as const)
+    assert.equal(c.u64.json(parseJSON(value), c.normalizeLimits(), 0), expected)
   assert.deepEqual(parseJSON("12"), new JSONNumber("12"))
   const codec = service.methods.find((m) => m.name === "interop.echo")!.request
   assert.throws(() =>
-    codec.json({ item: { ...item, extra: true } }, c.normalizeLimits(), 0)
+    codec.json({ item: { ...item, extra: true } }, c.normalizeLimits(), 0),
   )
   assert.throws(() =>
     codec.json(
       { item: { ...item, choice: { type: "future" } } },
       c.normalizeLimits(),
       0,
-    )
+    ),
   )
 })
 
@@ -182,25 +172,25 @@ test("unknown binary sums survive forwarding and limits bound nesting and lists"
   const value = new c.UnknownSum(123, Uint8Array.of(7, 8, 9))
   assert.deepEqual(c.decode(codec, c.encode(codec, value)), value)
   assert.throws(() =>
-    c.encode(c.list(c.u32), [1, 2], c.normalizeLimits({ maxListElements: 1 }))
+    c.encode(c.list(c.u32), [1, 2], c.normalizeLimits({ maxListElements: 1 })),
   )
   assert.throws(() =>
     c.decode(
       c.list(c.u32),
       Uint8Array.of(2),
       c.normalizeLimits({ maxListElements: 1 }),
-    )
+    ),
   )
   const nested = c.list(c.list(c.list(c.u32)))
   assert.throws(() =>
-    c.encode(nested, [[[1]]], c.normalizeLimits({ maxDepth: 1 }))
+    c.encode(nested, [[[1]]], c.normalizeLimits({ maxDepth: 1 })),
   )
   assert.throws(() =>
     c.decode(
       nested,
       Uint8Array.of(1, 1, 1, 1),
       c.normalizeLimits({ maxDepth: 1 }),
-    )
+    ),
   )
   assert.deepEqual(
     c.decode(
@@ -251,13 +241,12 @@ test("time and map codecs validate wire limits and JSON keys", () => {
   const limits = c.normalizeLimits()
   assert.throws(() => c.decode(codec, Uint8Array.of(2, 3, 1, 42, 3, 1, 42)))
   assert.throws(() =>
-    c.decode(c.time, Uint8Array.of(1, 0x80, 0x94, 0xeb, 0xdc, 3))
+    c.decode(c.time, Uint8Array.of(1, 0x80, 0x94, 0xeb, 0xdc, 3)),
   )
-  for (
-    const invalid of [
-      null,
-      { "01": "2000-01-01T00:00:00Z" },
-      { "-0": "2000-01-01T00:00:00Z" },
-    ]
-  ) assert.throws(() => codec.json(invalid, limits, 0))
+  for (const invalid of [
+    null,
+    { "01": "2000-01-01T00:00:00Z" },
+    { "-0": "2000-01-01T00:00:00Z" },
+  ])
+    assert.throws(() => codec.json(invalid, limits, 0))
 })

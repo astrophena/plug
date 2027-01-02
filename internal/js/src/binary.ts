@@ -101,10 +101,12 @@ export class Writer {
   }
 
   private grow(size: number): void {
-    const next = new Uint8Array(Math.min(
-      this.limits.maxFrameSize,
-      Math.max(size, this.buf.length * 2, 128),
-    ))
+    const next = new Uint8Array(
+      Math.min(
+        this.limits.maxFrameSize,
+        Math.max(size, this.buf.length * 2, 128),
+      ),
+    )
     next.set(this.buf.subarray(0, this.size))
     this.buf = next
     this.view = undefined
@@ -122,7 +124,7 @@ export class Writer {
   }
 
   uint(value: bigint | number): void {
-    if (typeof value === "number" && (value >>> 0) === value) {
+    if (typeof value === "number" && value >>> 0 === value) {
       if (value < 128) this.byte(value)
       else {
         this.reserve(this.size + uint32Size(value))
@@ -154,8 +156,8 @@ export class Writer {
 
   float(value: number): void {
     this.reserve(this.size + 8)
-    const view = this.view ??= new DataView(this.buf.buffer)
-    view.setFloat64(this.size, value, true)
+    this.view ??= new DataView(this.buf.buffer)
+    this.view.setFloat64(this.size, value, true)
     this.size += 8
   }
 
@@ -319,17 +321,19 @@ export class Reader {
     if (this.remaining < 4) throw new RangeError("truncated value")
     const { bytes, offset } = this
     this.offset += 4
-    return (bytes[offset]! | (bytes[offset + 1]! << 8) |
-      (bytes[offset + 2]! << 16) | (bytes[offset + 3]! << 24)) >>> 0
+    return (
+      (bytes[offset]! |
+        (bytes[offset + 1]! << 8) |
+        (bytes[offset + 2]! << 16) |
+        (bytes[offset + 3]! << 24)) >>>
+      0
+    )
   }
 
   float(): number {
     if (this.remaining < 8) throw new RangeError("truncated value")
-    const view = this.view ??= new DataView(
-      this.bytes.buffer,
-      this.bytes.byteOffset,
-    )
-    const value = view.getFloat64(this.offset, true)
+    this.view ??= new DataView(this.bytes.buffer, this.bytes.byteOffset)
+    const value = this.view.getFloat64(this.offset, true)
     this.offset += 8
     return value
   }

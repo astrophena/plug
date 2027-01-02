@@ -99,11 +99,8 @@ export function frameBytes(
     idSize = 1
     for (let n = frame.id; n >= 128n; n >>= 7n) idSize++
   } else idSize = uint32Size(id32)
-  const codeSize = frame.kind === 1 || frame.kind === 3
-    ? 4
-    : frame.kind === 4
-    ? 1
-    : 0
+  const codeSize =
+    frame.kind === 1 || frame.kind === 3 ? 4 : frame.kind === 4 ? 1 : 0
   const headerSize = 1 + idSize + codeSize
 
   // The decoded frame must fit even when compression makes it smaller.

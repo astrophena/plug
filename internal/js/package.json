@@ -28,6 +28,10 @@
     "./cloudflare": "./src/cloudflare.ts"
   },
   "scripts": {
-    "test": "node --test test/*_test.ts"
+    "test": "node --test test/*_test.ts",
+    "check": "node scripts/check.mjs",
+    "fmt": "node scripts/check.mjs --fix",
+    "build": "node scripts/build.mjs",
+    "verify": "node scripts/verify.mjs"
   }
 }

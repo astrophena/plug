@@ -4,13 +4,16 @@ import type { Compression } from "./protocol.ts"
 const maxWindowLog = 20
 const maxWindowSize = 1 << maxWindowLog
 
-type ZstdSync = (bytes: Uint8Array, options: {
-  info: true
-  params: Record<number, number>
-  chunkSize?: number
-  pledgedSrcSize?: number
-  maxOutputLength?: number
-}) => { buffer: Uint8Array }
+type ZstdSync = (
+  bytes: Uint8Array,
+  options: {
+    info: true
+    params: Record<number, number>
+    chunkSize?: number
+    pledgedSrcSize?: number
+    maxOutputLength?: number
+  },
+) => { buffer: Uint8Array }
 
 interface NativeZlib {
   constants: {
@@ -98,6 +101,10 @@ export const zstd: Compression = {
     if (decoded.length !== size) {
       throw new Error("Zstandard decoded size mismatch")
     }
-    return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength)
+    return new Uint8Array(
+      decoded.buffer,
+      decoded.byteOffset,
+      decoded.byteLength,
+    )
   },
 }

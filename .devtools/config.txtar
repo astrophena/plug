@@ -47,5 +47,8 @@
   },
   {
     "run": ["go", "tool", "addcopyright", "-check"]
+  },
+  {
+    "run": ["node", "internal/js/scripts/check.mjs"]
   }
 ]

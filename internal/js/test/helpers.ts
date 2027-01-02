@@ -38,9 +38,10 @@ export class TestSocket extends EventTarget implements Socket {
   onSend: (bytes: Uint8Array) => void = () => {}
 
   send(data: ArrayBuffer | ArrayBufferView<ArrayBuffer>): void {
-    const bytes = data instanceof ArrayBuffer
-      ? new Uint8Array(data)
-      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    const bytes =
+      data instanceof ArrayBuffer
+        ? new Uint8Array(data)
+        : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
     this.onSend(bytes.slice())
   }
 
@@ -68,7 +69,7 @@ export function handlers(overrides: Partial<Handlers> = {}): Handlers {
     wait: (_ctx, req) => req.token,
     files: (_ctx, req) => req.path ?? "",
     numbers: (_ctx, req) => req.value,
-    maybe: (_ctx, req) => req.present ? item : null,
+    maybe: (_ctx, req) => (req.present ? item : null),
     raw: async (_ctx, stream) => {
       const conn = stream.accept()
       await conn.readable.pipeTo(conn.writable)
@@ -101,19 +102,25 @@ export async function native(
       receive(bytes.subarray(i, i + size))
     }
   }
-  const conn = new RawConnection({
-    send: (bytes) =>
-      chunks(bytes, (part) => {
-        const task = session.feed(part)
-        work.add(task)
-        task.finally(() => work.delete(task)).catch(() => {})
-      }),
-    close: (err) => session.close(err),
-  }, server.limits.maxQueuedBytes)
-  const session = server.session({
-    send: (bytes) => chunks(bytes, (part) => conn.push(part)),
-    close: (err) => conn.close(err),
-  }, { principal: { subject: "test" }, ...sessionOptions })
+  const conn = new RawConnection(
+    {
+      send: (bytes) =>
+        chunks(bytes, (part) => {
+          const task = session.feed(part)
+          work.add(task)
+          task.finally(() => work.delete(task)).catch(() => {})
+        }),
+      close: (err) => session.close(err),
+    },
+    server.limits.maxQueuedBytes,
+  )
+  const session = server.session(
+    {
+      send: (bytes) => chunks(bytes, (part) => conn.push(part)),
+      close: (err) => conn.close(err),
+    },
+    { principal: { subject: "test" }, ...sessionOptions },
+  )
   const client = await Client.connect(service, conn, clientOptions)
   return {
     client,
@@ -138,8 +145,9 @@ export async function startHTTPServer(
   const srv = http.createServer(async (req, res) => {
     const headers = new Headers()
     for (const [k, v] of Object.entries(req.headers)) {
-      if (Array.isArray(v)) v.forEach((x) => headers.append(k, x))
-      else if (v !== undefined) headers.set(k, v)
+      if (Array.isArray(v)) {
+        for (const x of v) headers.append(k, x)
+      } else if (v !== undefined) headers.set(k, v)
     }
     const init: RequestInit & { duplex?: "half" } = {
       method: req.method,

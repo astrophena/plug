@@ -31,24 +31,27 @@ export class RawConnection implements Connection {
   constructor(sink: ByteSink, max: number) {
     this.sink = sink
     this.queue = new ByteBuffer({ ...defaultLimits, maxQueuedBytes: max })
-    this.readable = new ReadableStream({
-      start: (c) => {
-        this.ctrl = c
+    this.readable = new ReadableStream(
+      {
+        start: (c) => {
+          this.ctrl = c
+        },
+        pull: () => {
+          this.requested = true
+          return new Promise<void>((resolve) => {
+            this.waiting = resolve
+            this.drain()
+          })
+        },
+        cancel: (reason) => {
+          this.readableDone = true
+          this.queue.clear()
+          this.wake()
+          this.close(reason)
+        },
       },
-      pull: () => {
-        this.requested = true
-        return new Promise<void>((resolve) => {
-          this.waiting = resolve
-          this.drain()
-        })
-      },
-      cancel: (reason) => {
-        this.readableDone = true
-        this.queue.clear()
-        this.wake()
-        this.close(reason)
-      },
-    }, { highWaterMark: 0 })
+      { highWaterMark: 0 },
+    )
     this.writable = new WritableStream({
       write: (bytes) => {
         if (this.closed) throw new Error("connection closed")
@@ -126,6 +129,7 @@ export class RawStream {
   /** accept starts streaming; throw setup errors before calling it. */
   accept(): Connection {
     if (this.conn) throw new Error("raw stream already accepted")
-    return this.conn = this.acceptConnection()
+    this.conn = this.acceptConnection()
+    return this.conn
   }
 }

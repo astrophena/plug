@@ -6,12 +6,16 @@ import { join } from "node:path"
 import test from "node:test"
 import { createHandler } from "@astrophena/plug/cloudflare"
 import { connection } from "@astrophena/plug/node"
-import { type Connection, defaultLimits, encode } from "@astrophena/plug/runtime"
+import {
+  type Connection,
+  defaultLimits,
+  encode,
+} from "@astrophena/plug/runtime"
 import { serveConnection, serveWebSocket } from "@astrophena/plug/server"
 import { concat } from "../src/binary.ts"
 import { callHello, frameBytes, readFrame } from "../src/protocol.ts"
 import { attachSocket, webSocketConnection } from "../src/websocket.ts"
-import { Client as TypedClient, service } from "./fixture/service.ts"
+import { service, Client as TypedClient } from "./fixture/service.ts"
 import { item, makeServer, TestSocket } from "./helpers.ts"
 
 class DeferredBlob extends Blob {
@@ -28,8 +32,11 @@ class DeferredBlob extends Blob {
 const ping = service.methods.find((m) => m.name === "interop.ping")!
 const wait = service.methods.find((m) => m.name === "interop.wait")!
 const raw = service.methods.find((m) => m.raw)!
-const req = (id: bigint, code: number, payload: Uint8Array = new Uint8Array()) =>
-  frameBytes({ kind: 1, id, code, payload }, defaultLimits)
+const req = (
+  id: bigint,
+  code: number,
+  payload: Uint8Array = new Uint8Array(),
+) => frameBytes({ kind: 1, id, code, payload }, defaultLimits)
 
 test("attachSocket delivers ArrayBuffer synchronously and orders Blob conversions", async () => {
   const fast = new TestSocket()
@@ -112,10 +119,14 @@ test("serveWebSocket preserves order, handles cancellation, raw takeover, and re
     wait: (ctx) => {
       started.resolve()
       return new Promise<string>((resolve) => {
-        ctx.signal.addEventListener("abort", () => {
-          canceled.resolve()
-          resolve("canceled")
-        }, { once: true })
+        ctx.signal.addEventListener(
+          "abort",
+          () => {
+            canceled.resolve()
+            resolve("canceled")
+          },
+          { once: true },
+        )
       })
     },
   })
@@ -140,16 +151,18 @@ test("serveWebSocket preserves order, handles cancellation, raw takeover, and re
     ]).slice()
     socket.message(new DataView(rest.buffer, 1, rest.length - 2))
     await blob.reading.promise
-    assert.deepEqual(output, [])
+    assert.equal(output.length, 0)
     blob.release.resolve()
     await started.promise
-    socket.message(concat([
-      frameBytes(
-        { kind: 5, id: 1n, code: 0, payload: new Uint8Array() },
-        defaultLimits,
-      ),
-      req(2n, ping.id),
-    ]))
+    socket.message(
+      concat([
+        frameBytes(
+          { kind: 5, id: 1n, code: 0, payload: new Uint8Array() },
+          defaultLimits,
+        ),
+        req(2n, ping.id),
+      ]),
+    )
     await canceled.promise
     await pong.promise
     socket.close()
@@ -190,11 +203,9 @@ test("serveWebSocket preserves order, handles cancellation, raw takeover, and re
   }
   const rawServing = serveWebSocket(rawServer, rawSocket)
   try {
-    rawSocket.message(concat([
-      callHello(service),
-      req(1n, raw.id),
-      Uint8Array.of(1, 2, 3),
-    ]))
+    rawSocket.message(
+      concat([callHello(service), req(1n, raw.id), Uint8Array.of(1, 2, 3)]),
+    )
     await rawStarted.promise
     rawSocket.message(Uint8Array.of(4, 5, 6))
     accept.resolve()
@@ -235,17 +246,24 @@ test("stream transport failures abort handlers and release locks", async (t) => 
       const canceled = Promise.withResolvers<void>()
       const errors: unknown[] = []
       const transportError = new Error(`${failure} failed`)
-      const server = makeServer({
-        wait: (ctx) => {
-          started.resolve()
-          return new Promise<string>((resolve) => {
-            ctx.signal.addEventListener("abort", () => {
-              canceled.resolve()
-              resolve("canceled")
-            }, { once: true })
-          })
+      const server = makeServer(
+        {
+          wait: (ctx) => {
+            started.resolve()
+            return new Promise<string>((resolve) => {
+              ctx.signal.addEventListener(
+                "abort",
+                () => {
+                  canceled.resolve()
+                  resolve("canceled")
+                },
+                { once: true },
+              )
+            })
+          },
         },
-      }, { reportError: (err) => errors.push(err) })
+        { reportError: (err) => errors.push(err) },
+      )
       let input!: ReadableStreamDefaultController<Uint8Array>
       const conn: Connection = {
         readable: new ReadableStream({
@@ -264,10 +282,12 @@ test("stream transport failures abort handlers and release locks", async (t) => 
         principal: { subject: "test" },
       })
       try {
-        input.enqueue(concat([
-          callHello(service),
-          req(1n, wait.id, encode(wait.request, { token: "hold" })),
-        ]))
+        input.enqueue(
+          concat([
+            callHello(service),
+            req(1n, wait.id, encode(wait.request, { token: "hold" })),
+          ]),
+        )
         await started.promise
         if (failure === "read") input.error(transportError)
         await canceled.promise
@@ -287,10 +307,13 @@ test("Node TCP and Unix connections serve native calls end to end", async (t) =>
   let opened = false
   await assert.rejects(
     () =>
-      TypedClient.connect(() => {
-        opened = true
-        throw new Error("unexpected connection")
-      }, { signal: AbortSignal.abort() }),
+      TypedClient.connect(
+        () => {
+          opened = true
+          throw new Error("unexpected connection")
+        },
+        { signal: AbortSignal.abort() },
+      ),
     DOMException,
   )
   assert.equal(opened, false)
@@ -298,32 +321,30 @@ test("Node TCP and Unix connections serve native calls end to end", async (t) =>
   const dir = await mkdtemp(join(tmpdir(), "plug-node-net-"))
   const sockPath = join(dir, "plug.sock")
   try {
-    for (
-      const [label, listen, connect] of [
-        [
-          "tcp",
-          (srv: net.Server) =>
-            new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve)),
-          (srv: net.Server) => {
-            const { port } = srv.address() as net.AddressInfo
-            return new Promise<net.Socket>((resolve, reject) => {
-              const s = net.connect(port, "127.0.0.1", () => resolve(s))
-              s.once("error", reject)
-            })
-          },
-        ],
-        [
-          "unix",
-          (srv: net.Server) =>
-            new Promise<void>((resolve) => srv.listen(sockPath, resolve)),
-          () =>
-            new Promise<net.Socket>((resolve, reject) => {
-              const s = net.connect(sockPath, () => resolve(s))
-              s.once("error", reject)
-            }),
-        ],
-      ] as const
-    ) {
+    for (const [label, listen, connect] of [
+      [
+        "tcp",
+        (srv: net.Server) =>
+          new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve)),
+        (srv: net.Server) => {
+          const { port } = srv.address() as net.AddressInfo
+          return new Promise<net.Socket>((resolve, reject) => {
+            const s = net.connect(port, "127.0.0.1", () => resolve(s))
+            s.once("error", reject)
+          })
+        },
+      ],
+      [
+        "unix",
+        (srv: net.Server) =>
+          new Promise<void>((resolve) => srv.listen(sockPath, resolve)),
+        () =>
+          new Promise<net.Socket>((resolve, reject) => {
+            const s = net.connect(sockPath, () => resolve(s))
+            s.once("error", reject)
+          }),
+      ],
+    ] as const) {
       await t.test(label, async () => {
         const server = makeServer()
         const serving: Promise<void>[] = []
@@ -333,7 +354,7 @@ test("Node TCP and Unix connections serve native calls end to end", async (t) =>
         await listen(listener)
         try {
           const client = await TypedClient.connect(async () =>
-            connection(await connect(listener))
+            connection(await connect(listener)),
           )
           try {
             await client.ping()
@@ -376,11 +397,13 @@ test("Cloudflare handler enforces upgrade checks and falls through to HTTP", asy
       426,
     )
     assert.equal(
-      (await handle(
-        new Request("https://example.test/plug", {
-          headers: { upgrade: "websocket", origin: "https://other.test" },
-        }),
-      )).status,
+      (
+        await handle(
+          new Request("https://example.test/plug", {
+            headers: { upgrade: "websocket", origin: "https://other.test" },
+          }),
+        )
+      ).status,
       403,
     )
     assert.equal(

@@ -11,17 +11,17 @@ export type CodecMeta =
   | { kind: "list"; element: Codec }
   | { kind: "map"; key: Codec; value: Codec }
   | {
-    kind: "record"
-    name: string
-    typeArgs?: readonly Codec[]
-    fields: readonly Field[]
-  }
+      kind: "record"
+      name: string
+      typeArgs?: readonly Codec[]
+      fields: readonly Field[]
+    }
   | {
-    kind: "sum"
-    name: string
-    typeArgs?: readonly Codec[]
-    constructors: readonly SumConstructor[]
-  }
+      kind: "sum"
+      name: string
+      typeArgs?: readonly Codec[]
+      constructors: readonly SumConstructor[]
+    }
 
 /** Codec validates values and converts binary and JSON representations. */
 export interface Codec<T = unknown> {
@@ -63,16 +63,38 @@ const digits = Uint8Array.from({ length: 128 }, (_, code) => {
   const digit = alphabet.indexOf(String.fromCharCode(code))
   return digit < 0 ? 255 : digit
 })
+const validBase64 = /^[A-Za-z0-9+/]*(?:==|=)?$/
+
+interface NodeBuffer extends Uint8Array {
+  toString(encoding?: "base64"): string
+}
+
+interface NodeBufferStatic {
+  from(buf: ArrayBufferLike, byteOffset: number, length: number): NodeBuffer
+  from(value: string, encoding: "base64"): NodeBuffer
+}
+
+const nativeToBase64 = (
+  Uint8Array.prototype as Uint8Array & { toBase64?(): string }
+).toBase64
+const nativeFromBase64 = (
+  Uint8Array as typeof Uint8Array & { fromBase64?(v: string): Uint8Array }
+).fromBase64
+const nodeBuffer = (globalThis as { Buffer?: NodeBufferStatic }).Buffer
 
 /** base64 encodes bytes as standard padded base64. */
 export function base64(value: Uint8Array): string {
-  const native = (value as Uint8Array & { toBase64?(): string }).toBase64
-  if (typeof native === "function") return native.call(value)
+  if (typeof nativeToBase64 === "function") return nativeToBase64.call(value)
+  if (nodeBuffer) {
+    return nodeBuffer
+      .from(value.buffer, value.byteOffset, value.byteLength)
+      .toString("base64")
+  }
   const chunk = new Uint8Array(
     Math.min(16 * 1024, Math.ceil(value.length / 3) * 4),
   )
   let result = ""
-  for (let start = 0; start < value.length;) {
+  for (let start = 0; start < value.length; ) {
     let size = 0
     while (start < value.length && size < chunk.length) {
       const left = value.length - start
@@ -81,9 +103,8 @@ export function base64(value: Uint8Array): string {
       const c = left > 2 ? value[start++]! : 0
       chunk[size++] = alphabet.charCodeAt(a >> 2)
       chunk[size++] = alphabet.charCodeAt(((a & 3) << 4) | (b >> 4))
-      chunk[size++] = left > 1
-        ? alphabet.charCodeAt(((b & 15) << 2) | (c >> 6))
-        : 61
+      chunk[size++] =
+        left > 1 ? alphabet.charCodeAt(((b & 15) << 2) | (c >> 6)) : 61
       chunk[size++] = left > 2 ? alphabet.charCodeAt(c & 63) : 61
     }
     result += text.decode(chunk.subarray(0, size))
@@ -93,25 +114,34 @@ export function base64(value: Uint8Array): string {
 
 /** unbase64 decodes standard padded base64, allowing CR/LF as Go does. */
 export function unbase64(value: string): Uint8Array {
-  const clean = value.includes("\r") || value.includes("\n")
-    ? value.replace(/[\r\n]/g, "")
-    : value
+  const clean =
+    value.includes("\r") || value.includes("\n")
+      ? value.replace(/[\r\n]/g, "")
+      : value
   if (clean.length % 4) throw new TypeError("invalid base64")
   const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0
-  const length = clean.length / 4 * 3 - padding
+  const length = (clean.length / 4) * 3 - padding
 
-  const fromBase64 = (
-    Uint8Array as typeof Uint8Array & { fromBase64?(v: string): Uint8Array }
-  ).fromBase64
-  if (typeof fromBase64 === "function") {
+  if (typeof nativeFromBase64 === "function") {
     try {
-      const decoded = fromBase64.call(Uint8Array, clean)
+      const decoded = nativeFromBase64.call(Uint8Array, clean)
       if (decoded.length !== length) throw new TypeError("invalid base64")
       return decoded
     } catch (err) {
       if (err instanceof SyntaxError) throw new TypeError("invalid base64")
       throw err
     }
+  }
+
+  if (nodeBuffer) {
+    const buf = nodeBuffer.from(clean, "base64")
+    if (
+      buf.byteLength !== length ||
+      (buf.toString("base64") !== clean && !validBase64.test(clean))
+    ) {
+      throw new TypeError("invalid base64")
+    }
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
   }
 
   const end = clean.length - padding
@@ -341,8 +371,11 @@ function utc(seconds: Integer64, nanos: number): Timestamp {
     return { seconds, nanos }
   }
   const date = new Date(Number(seconds) * 1000).toISOString().split(".")[0]
-  return date +
-    (nanos ? "." + String(nanos).padStart(9, "0").replace(/0+$/, "") : "") + "Z"
+  return (
+    date +
+    (nanos ? "." + String(nanos).padStart(9, "0").replace(/0+$/, "") : "") +
+    "Z"
+  )
 }
 
 /** time preserves nanoseconds and returns RFC 3339 timestamps in UTC. */
@@ -406,7 +439,8 @@ export function optional<T>(codec: Codec<T>): Codec<T | null> {
     decode(r, depth) {
       return bool.decode(r, depth) ? codec.decode(r, depth) : null
     },
-    json: (v, limits, depth) => v == null ? null : codec.json(v, limits, depth),
+    json: (v, limits, depth) =>
+      v == null ? null : codec.json(v, limits, depth),
   }
 }
 
@@ -449,7 +483,8 @@ export function map<K, V>(
   key: Codec<K>,
   item: Codec<V>,
 ): Codec<MapValue<K, V>> {
-  const stringKey = key === string ||
+  const stringKey =
+    key === string ||
     (key.meta?.kind === "newtype" && key.meta.underlying === "string")
   function entries(value: unknown, limits: Readonly<Limits>, depth: number) {
     nesting(limits, depth)
@@ -492,9 +527,10 @@ export function map<K, V>(
     },
     json(value, limits, depth) {
       return Object.fromEntries(
-        entries(value, limits, depth).map((
-          [k, v],
-        ) => [String(k), item.json(v, limits, depth + 1)]),
+        entries(value, limits, depth).map(([k, v]) => [
+          String(k),
+          item.json(v, limits, depth + 1),
+        ]),
       ) as MapValue<K, V>
     },
   }
@@ -527,10 +563,12 @@ export function fields<T>(members: readonly Field[], tag?: string): Codec<T> {
       const object = objectValue(value)
       let end = members.length
       while (
-        end && members[end - 1]!.codec.optional &&
+        end &&
+        members[end - 1]!.codec.optional &&
         (!Object.hasOwn(object, members[end - 1]!.name) ||
           object[members[end - 1]!.name] == null)
-      ) end--
+      )
+        end--
 
       for (let i = 0; i < end; i++) {
         const field = members[i]!
@@ -563,7 +601,9 @@ export function fields<T>(members: readonly Field[], tag?: string): Codec<T> {
       const value = objectValue(input)
       // HTTP error envelopes can carry the constructor name in code alone.
       if (
-        tag !== undefined && Object.hasOwn(value, "type") && value.type !== tag
+        tag !== undefined &&
+        Object.hasOwn(value, "type") &&
+        value.type !== tag
       ) {
         throw new TypeError("invalid constructor type")
       }
@@ -623,9 +663,11 @@ export function sum<T>(
     encode(w, value, depth) {
       if (value instanceof UnknownSum) {
         if (
-          !Number.isInteger(value.constructorID) || value.constructorID < 0 ||
+          !Number.isInteger(value.constructorID) ||
+          value.constructorID < 0 ||
           value.constructorID > 0xffff_ffff
-        ) throw new RangeError("invalid constructor ID")
+        )
+          throw new RangeError("invalid constructor ID")
         w.id(value.constructorID)
         w.uint(value.payload.length)
         w.write(value.payload)
@@ -644,7 +686,7 @@ export function sum<T>(
       const body = r.body()
       const ctor = compiled.find((c) => c.id === id)
       return ctor
-        ? ctor.codec.decode(body, depth) as T
+        ? (ctor.codec.decode(body, depth) as T)
         : new UnknownSum(id, body.bytes.slice())
     },
     json(value, limits, depth) {
