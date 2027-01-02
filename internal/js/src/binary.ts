@@ -1,3 +1,7 @@
+// © 2027 Ilya Mateyko. All rights reserved.
+// Use of this source code is governed by the ISC
+// license that can be found in the LICENSE.md file.
+
 /** Limits bound memory and work for a connection or decoded value. */
 export interface Limits {
   /** maxFrameSize bounds encoded or decompressed frame bytes (default 16 MiB). */

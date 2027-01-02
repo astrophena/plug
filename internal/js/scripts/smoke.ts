@@ -1,3 +1,7 @@
+// © 2027 Ilya Mateyko. All rights reserved.
+// Use of this source code is governed by the ISC
+// license that can be found in the LICENSE.md file.
+
 import { Client, HTTPTransport } from "@astrophena/plug/client"
 import { connect, createHandler, upgrade } from "@astrophena/plug/cloudflare"
 import { connection } from "@astrophena/plug/node"

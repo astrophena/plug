@@ -1,6 +1,6 @@
 {
   "name": "@astrophena/plug",
-  "version": "0.5.1",
+  "version": "0.5.5",
   "description": "TypeScript and JavaScript runtime for the Plug RPC protocol",
   "license": "ISC",
   "type": "module",

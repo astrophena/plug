@@ -6,7 +6,9 @@
   "internal/generate/internal/fields/bindings.go",
   "internal/generate/internal/generics/bindings.go",
   "internal/generate/internal/generics/httpclient/client.go",
-  "internal/generate/internal/**/client.go"
+  "internal/generate/internal/**/client.go",
+  "internal/generate/testdata/typescript/client.ts",
+  "internal/js/test/fixture/service.ts"
 ]
 -- copyright/template.templ --
 // © %d Ilya Mateyko. All rights reserved.
@@ -21,6 +23,20 @@
 // license that can be found in the LICENSE.md file.
 
 -- copyright/header.go --
+// ©
+-- copyright/template.ts --
+// © %d Ilya Mateyko. All rights reserved.
+// Use of this source code is governed by the ISC
+// license that can be found in the LICENSE.md file.
+
+-- copyright/header.ts --
+// ©
+-- copyright/template.mjs --
+// © %d Ilya Mateyko. All rights reserved.
+// Use of this source code is governed by the ISC
+// license that can be found in the LICENSE.md file.
+
+-- copyright/header.mjs --
 // ©
 -- pre-commit.json --
 [

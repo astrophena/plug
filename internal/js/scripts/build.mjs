@@ -1,3 +1,7 @@
+// © 2027 Ilya Mateyko. All rights reserved.
+// Use of this source code is governed by the ISC
+// license that can be found in the LICENSE.md file.
+
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"

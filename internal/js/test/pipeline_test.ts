@@ -1,3 +1,7 @@
+// © 2027 Ilya Mateyko. All rights reserved.
+// Use of this source code is governed by the ISC
+// license that can be found in the LICENSE.md file.
+
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Client as RawClient } from "@astrophena/plug/client"
